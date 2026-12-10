@@ -114,3 +114,22 @@ test("the new target is unsigned, separate, and has no recorder, clipboard or lo
   assert.match(transport, /requestMediaCapturePermissionFor origin: WKSecurityOrigin,\s*initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,\s*decisionHandler: @escaping @MainActor @Sendable \(WKPermissionDecision\) -> Void\s*\) \{\s*decisionHandler\(\.deny\)/);
   assert.doesNotMatch(transport, /HTTPCookie|httpCookieStore|URLSession|x-vercel-protection-bypass|UserDefaults/);
 });
+
+test("navigation diagnostics preserve the exact URL policy and do not log authentication details", () => {
+  const transport = swift("GuestInAppBrowser.swift");
+  assert.equal([...transport.matchAll(/url == page \|\| GuestInAppWebRequest\.isVercelAuthNavigation\(url\)/g)].length, 2);
+  assert.match(transport, /handleNavigationFailure\(\.blockedReturn\)\s*return \.cancel/);
+  assert.match(transport, /response\.statusCode == 200 && response\.mimeType == "text\/html"/);
+  assert.match(transport, /isReady = navigationResponseMatches && webView\.url == page/);
+  assert.match(transport, /failure = \.pageUnavailable/);
+  assert.equal([...transport.matchAll(/guard let navigation, navigation === activeNavigation else \{ return \}/g)].length, 3);
+  assert.doesNotMatch(transport, /\b(?:print|debugPrint|NSLog|Logger)\s*\(|localizedDescription|absoluteString.*error/);
+});
+
+test("reopening is explicit and reloads only the already validated page without sending a proof", () => {
+  const view = swift("PhrabitGuestDeviceInApp.swift");
+  const failureSection = view.match(/else if let failure = browser\.failure \{([\s\S]*?)else if !browser\.isReady/)[1];
+  assert.match(failureSection, /Text\(failure\.message\)/);
+  assert.match(failureSection, /Button\("検証ページを開き直す"\) \{\s*if let page = GuestInAppWebRequest\.page\(address\) \{\s*browser\.open\(page\)/);
+  assert.doesNotMatch(failureSection, /confirm\(|browser\.send|shortCode|UIPasteboard|URLSession/);
+});

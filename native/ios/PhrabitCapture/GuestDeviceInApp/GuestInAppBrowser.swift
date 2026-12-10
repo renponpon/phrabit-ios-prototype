@@ -4,11 +4,29 @@ import WebKit
 
 @MainActor
 final class GuestInAppBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    enum Failure {
+        case blockedReturn
+        case pageUnavailable
+        case navigation
+
+        var message: String {
+            switch self {
+            case .blockedReturn:
+                return "Vercelの画面から、許可されていない戻り先を開こうとしたため停止しました。"
+            case .pageUnavailable:
+                return "検証ページに戻りましたが、ページを確認できませんでした。"
+            case .navigation:
+                return "検証ページへの移動が途中で止まりました。"
+            }
+        }
+    }
+
     @Published private(set) var isReady = false
     @Published private(set) var isLoading = false
-    @Published private(set) var failed = false
+    @Published private(set) var failure: Failure?
     let webView: WKWebView
     private var page: URL?
+    private var activeNavigation: WKNavigation?
     private var navigationResponseMatches = false
     private let proofWorld = WKContentWorld.world(name: "PhrabitDeviceCheck")
 
@@ -28,10 +46,13 @@ final class GuestInAppBrowser: NSObject, ObservableObject, WKNavigationDelegate,
         navigationResponseMatches = false
         isReady = false
         isLoading = true
-        failed = false
+        failure = nil
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("text/html", forHTTPHeaderField: "Accept")
-        webView.load(request)
+        activeNavigation = webView.load(request)
+        if activeNavigation == nil {
+            handleNavigationFailure()
+        }
     }
 
     func send(_ route: GuestCheckJSONAPI.Route, _ data: Data, code: String) async throws -> GuestCheckJSONAPI.Reply {
@@ -56,35 +77,58 @@ final class GuestInAppBrowser: NSObject, ObservableObject, WKNavigationDelegate,
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard action.targetFrame?.isMainFrame == true, let url = action.request.url, page != nil else { return .cancel }
-        return url == page || GuestInAppWebRequest.isVercelAuthNavigation(url) ? .allow : .cancel
+        guard let page, let url = action.request.url else { return .cancel }
+        guard action.targetFrame?.isMainFrame == true else {
+            if action.targetFrame == nil, action.sourceFrame.isMainFrame {
+                handleNavigationFailure(.blockedReturn)
+            }
+            return .cancel
+        }
+        guard url == page || GuestInAppWebRequest.isVercelAuthNavigation(url) else {
+            handleNavigationFailure(.blockedReturn)
+            return .cancel
+        }
+        return .allow
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse,
               let url = response.url else { return .cancel }
+        guard let page, url == page || GuestInAppWebRequest.isVercelAuthNavigation(url) else {
+            handleNavigationFailure(.blockedReturn)
+            return .cancel
+        }
         navigationResponseMatches = url == page && response.statusCode == 200 && response.mimeType == "text/html"
-        return url == page || GuestInAppWebRequest.isVercelAuthNavigation(url) ? .allow : .cancel
+        return .allow
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        activeNavigation = navigation
         navigationResponseMatches = false
         isReady = false
         isLoading = true
-        failed = false
+        failure = nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === activeNavigation else { return }
+        activeNavigation = nil
         isLoading = false
         isReady = navigationResponseMatches && webView.url == page
-        failed = !isReady && webView.url == page
+        if isReady {
+            failure = nil
+        } else if webView.url == page {
+            failure = .pageUnavailable
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard let navigation, navigation === activeNavigation else { return }
         handleNavigationFailure()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let navigation, navigation === activeNavigation else { return }
         handleNavigationFailure()
     }
 
@@ -100,10 +144,11 @@ final class GuestInAppBrowser: NSObject, ObservableObject, WKNavigationDelegate,
         decisionHandler(.deny)
     }
 
-    private func handleNavigationFailure() {
+    private func handleNavigationFailure(_ reason: Failure? = nil) {
+        activeNavigation = nil
         navigationResponseMatches = false
         isReady = false
         isLoading = false
-        failed = true
+        failure = reason ?? failure ?? .navigation
     }
 }

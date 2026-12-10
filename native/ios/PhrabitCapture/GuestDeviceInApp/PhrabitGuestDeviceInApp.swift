@@ -71,9 +71,16 @@ private struct GuestInAppDeviceView: View {
                         .safeAreaInset(edge: .top) {
                             if browser.isLoading {
                                 ProgressView("検証ページを読み込んでいます").padding()
-                            } else if browser.failed {
-                                Text("検証ページを開けませんでした。ログインや検証先を担当者に確認してください。")
-                                    .padding()
+                            } else if let failure = browser.failure {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(failure.message)
+                                    Button("検証ページを開き直す") {
+                                        if let page = GuestInAppWebRequest.page(address) {
+                                            browser.open(page)
+                                        }
+                                    }
+                                }
+                                .padding()
                             } else if !browser.isReady {
                                 Text("Vercelの画面です。検証用アカウントでアクセスしてください。")
                                     .padding()
