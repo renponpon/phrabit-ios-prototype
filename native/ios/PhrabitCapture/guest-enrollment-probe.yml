@@ -1,0 +1,53 @@
+name: PhrabitGuestEnrollmentProbe
+options:
+  minimumXcodeGenVersion: 2.44.0
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: ja
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  PhrabitGuestEnrollmentProbe:
+    type: application
+    platform: iOS
+    sources:
+      - GuestEnrollmentProbe
+      - GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift
+      - GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift
+      - GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift
+      - path: App/Assets.xcassets
+        buildPhase: resources
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.app.guestenrollmentprobe
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.app
+    entitlements:
+      path: Generated/GuestEnrollmentProbe.entitlements
+      properties:
+        com.apple.developer.devicecheck.appattest-environment: production
+    info:
+      path: Generated/GuestEnrollmentProbe-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit初回登録
+        PhrabitGuestEnrollmentOrigin: ""
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+schemes:
+  PhrabitGuestEnrollmentProbe:
+    build:
+      targets:
+        PhrabitGuestEnrollmentProbe: all

@@ -53,7 +53,7 @@ const checks = [
   ["default application remains offline; dormant client has no embedded credentials or origin", () => {
     const swiftSources = listFiles(prototypeRoot)
       .filter((file) => file.endsWith(".swift") && path.basename(file) !== "Package.swift" && !file.includes(`${path.sep}Tests${path.sep}`))
-      .filter((file) => !["GuestConnection", "GuestConnectionTests", "GuestAttest", "GuestDeviceProbe", "GuestDeviceInApp"].includes(path.relative(prototypeRoot, file).split(path.sep)[0]))
+      .filter((file) => !["GuestConnection", "GuestConnectionTests", "GuestAttest", "GuestDeviceProbe", "GuestDeviceInApp", "GuestEnrollmentProbe"].includes(path.relative(prototypeRoot, file).split(path.sep)[0]))
       .map((file) => readFileSync(file, "utf8"))
       .join("\n");
     assert.doesNotMatch(swiftSources, /https?:\/\/|GEMINI_API_KEY|OPENAI_API_KEY|SUPABASE|import Speech|FoundationModels/);

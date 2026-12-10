@@ -1,3 +1,8 @@
+enum GuestAttestKeyScope: String {
+    case existingDeviceCheck = "com.phrabit.app.guest-device-check.v1"
+    case firstEnrollmentProbe = "com.phrabit.app.guest-first-enrollment.v1"
+}
+
 #if os(iOS)
 import DeviceCheck
 import Foundation
@@ -22,10 +27,16 @@ struct AppleGuestAttest: GuestAttestProvider {
 
 @MainActor
 struct KeychainGuestAttestKeyStore: GuestAttestKeyStore {
+    let scope: GuestAttestKeyScope
+
+    init(scope: GuestAttestKeyScope = .existingDeviceCheck) {
+        self.scope = scope
+    }
+
     private var identity: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.phrabit.app.guest-device-check.v1",
+            kSecAttrService as String: scope.rawValue,
             kSecAttrAccount as String: "app-attest-key",
             kSecAttrSynchronizable as String: false
         ]
