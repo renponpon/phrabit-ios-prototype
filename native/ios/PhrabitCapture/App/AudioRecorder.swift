@@ -107,12 +107,7 @@ final class AudioRecorder: NSObject, AVAudioRecorderDelegate {
                 contents: nil,
                 attributes: [.protectionKey: FileProtectionType.complete]
             ) else { throw RecordingError.unavailable }
-            let audioRecorder = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
-            ])
+            let audioRecorder = try CaptureM4AEncoder.makeRecorder(at: url)
             recorder = audioRecorder
             audioRecorder.delegate = self
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)

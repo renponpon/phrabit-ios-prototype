@@ -1,0 +1,43 @@
+name: PhrabitGuestAudioProbe
+options:
+  minimumXcodeGenVersion: 2.44.0
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: ja
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  PhrabitGuestAudioProbe:
+    type: application
+    platform: iOS
+    sources:
+      - GuestAudioProbe
+      - App/CaptureM4AEncoder.swift
+      - path: App/Assets.xcassets
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.app.guestaudioprobe
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/GuestAudioProbe-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit録音計測
+        LSRequiresIPhoneOS: true
+        NSMicrophoneUsageDescription: 録音ファイルの長さとサイズを測るために、ボタンを押したときだけマイクを使います。音声は送信せず、計測後に削除します。
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+schemes:
+  PhrabitGuestAudioProbe:
+    build:
+      targets:
+        PhrabitGuestAudioProbe: all

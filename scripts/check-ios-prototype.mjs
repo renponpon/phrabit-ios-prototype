@@ -100,6 +100,29 @@ const checks = [
     assert.match(exchange, /2\/2 · 準備中[\s\S]*?2\/2 · 操作待ち/);
     assert.doesNotMatch(view + exchange, /AVAudio|AudioRecorder|Speech\b|URLSession|Bearer|x-phrabit-preview-pass/);
   }],
+  ["the recording format probe uses the same encoder, is local, and cannot be distributed", () => {
+    const spec = read("guest-audio-probe.yml");
+    const view = read("GuestAudioProbe/PhrabitGuestAudioProbeApp.swift");
+    const metrics = read("GuestAudioProbe/GuestM4AMetrics.swift");
+    const reader = read("GuestAudioProbe/GuestM4AFileReader.swift");
+    const workflow = readFileSync(path.join(root, ".github/workflows/ios-guest-audio-probe.yml"), "utf8");
+    assert.doesNotMatch(read("project.yml") + read("guest-device-probe.yml") + read("guest-device-in-app.yml"), /GuestAudioProbe/);
+    assert.match(spec, /PRODUCT_BUNDLE_IDENTIFIER: com\.phrabit\.app\.guestaudioprobe/);
+    assert.match(spec, /CODE_SIGNING_ALLOWED: "NO"/);
+    assert.doesNotMatch(spec, /dependencies:|entitlements:|app-extension|UIBackgroundModes|CFBundleURLTypes/);
+    assert.match(spec, /- App\/CaptureM4AEncoder\.swift/);
+    for (const source of [view, read("App/AudioRecorder.swift")]) assert.match(source, /CaptureM4AEncoder\.makeRecorder\(at:/);
+    assert.match(view, /Button\([^\r\n]+\) \{ probe\.start\(sample\) \}/);
+    assert.match(view, /record\(forDuration: sample\.seconds\)/);
+    assert.match(view, /FileProtectionType\.complete/);
+    assert.match(view, /guard discardFile\(\) else[\s\S]*?results\[sample\] = measured/);
+    assert.match(metrics, /headroom = 14_800/);
+    assert.match(reader, /kAudioFilePropertyAudioDataPacketCount/);
+    assert.doesNotMatch(view + metrics + reader, /URLSession|\/api\/|Data\(contentsOf:|AVAudioPlayer|ShareLink|UIPasteboard|UserDefaults|SecItem|DCAppAttest|GEMINI|OPENAI|SUPABASE/);
+    assert.match(workflow, /inputs\.confirm_unsigned[\s\S]*?CODE_SIGNING_ALLOWED=NO/);
+    assert.doesNotMatch(workflow, /secrets\.|upload-artifact|altool|exportArchive/);
+    assert.doesNotMatch(readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8"), /guest-audio-probe/);
+  }],
   ["in-app device confirmation is unsigned by default and limited to its internal variant", () => {
     const spec = read("guest-device-in-app.yml");
     const otherSpecs = readdirSync(prototypeRoot).filter(file => file.endsWith(".yml") && file !== "guest-device-in-app.yml");
