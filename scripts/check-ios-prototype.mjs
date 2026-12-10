@@ -93,6 +93,11 @@ const checks = [
     assert.match(view, /PasteButton/);
     assert.doesNotMatch(view, /AppStorage|UserDefaults/);
     assert.match(exchange, /result.id == pending.id/);
+    assert.match(view, /keyStore\.read\(\)\?\.phase == \.registered/);
+    assert.doesNotMatch(view, /flow\.(?:prepare|prepareRegistrationRetry|enroll)\(/);
+    assert.match(exchange, /case \.register:\s+throw/);
+    assert.match(view, /\.task\(id: exchange\.step\)[\s\S]*?stopForTimeout\(step\)/);
+    assert.match(exchange, /2\/2 · 準備中[\s\S]*?2\/2 · 操作待ち/);
     assert.doesNotMatch(view + exchange, /AVAudio|AudioRecorder|Speech\b|URLSession|Bearer|x-phrabit-preview-pass/);
   }],
   ["in-app device confirmation is unsigned by default and limited to its internal variant", () => {

@@ -52,14 +52,17 @@ struct GuestDeviceChallenge: Decodable {
     let nonce: String
     let expiresAt: String
 
-    func nonceData(at now: Date) throws -> Data {
+    var expirationDate: Date? {
         let timestamp = ISO8601DateFormatter()
         timestamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let expires = timestamp.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
+        return timestamp.date(from: expiresAt) ?? ISO8601DateFormatter().date(from: expiresAt)
+    }
+
+    func nonceData(at now: Date) throws -> Data {
         guard challengeId.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#,
                                 options: .regularExpression) != nil,
               nonce.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil,
-              let expires, expires > now, expires.timeIntervalSince(now) <= 120 else {
+              let expires = expirationDate, expires > now, expires.timeIntervalSince(now) <= 120 else {
             throw GuestDeviceCheckError.invalidChallenge
         }
         let characters = Array(nonce.utf8)

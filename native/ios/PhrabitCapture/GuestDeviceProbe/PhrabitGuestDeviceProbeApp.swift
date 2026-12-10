@@ -15,17 +15,14 @@ struct PhrabitGuestDeviceProbeApp: App {
 private struct GuestDeviceProbeView: View {
     @Environment(\.openURL) private var openURL
     @StateObject private var exchange = GuestProbeBrowserExchange()
+    @FocusState private var editingAddress: Bool
     @State private var address = ""
-    @State private var fingerprint: String?
-    @State private var savedKey: GuestAttestKey?
-    @State private var askingToPrepareRetry = false
-    @State private var status = ""
+    @State private var hasRegisteredKey = false
+    @State private var keyNotice = ""
+    @State private var status: String?
+    @State private var pasteNotice: String?
     @State private var running: Task<Void, Never>?
     private let keyStore = KeychainGuestAttestKeyStore()
-
-    private enum Action {
-        case prepare, prepareRetry, enroll, confirm
-    }
 
     private var previewURL: URL? {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,128 +37,153 @@ private struct GuestDeviceProbeView: View {
             Form {
                 Section {
                     Text("本人用の端末確認です。録音・翻訳・音声送信は行いません。")
-                    Button("端末キーを準備") { run(.prepare) }
-                        .disabled(running != nil)
-                    if let fingerprint {
-                        Button("キー指紋をコピー") { copy(fingerprint, for: 600) }
-                        Text("検証枠を用意する担当者にはキー指紋だけを渡してください。")
-                            .font(.footnote)
-                    }
-                } header: { Text("1. キーを準備") }
+                    Text(keyNotice).font(.footnote)
+                }
 
                 Section {
                     TextField("案内された検証ページURL", text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .focused($editingAddress)
+                        .disabled(running != nil)
                     Button("ブラウザで検証ページを開く") {
                         if let previewURL { openURL(previewURL) }
                     }
                     .disabled(previewURL == nil)
-                    Button("初回登録を始める") { run(.enroll) }
-                        .disabled(savedKey?.phase != .allocated || previewURL == nil || running != nil)
-                    Button("同じキーで再確認") { run(.confirm) }
-                        .disabled(savedKey == nil || savedKey?.phase == .allocated || previewURL == nil || running != nil)
-                    if savedKey?.canPrepareRetry == true {
-                        Button("未登録を確認済み：やり直しの準備") { askingToPrepareRetry = true }
-                            .disabled(running != nil)
-                    }
-                } header: { Text("2. 登録・再確認") }
+                    Button("同じキーで再確認", action: run)
+                        .disabled(!hasRegisteredKey || previewURL == nil || running != nil)
+                } header: { Text("同じキーで再確認") }
 
-                if let request = exchange.pending {
+                if let step = exchange.step {
                     Section {
-                        Text(request.path.hasSuffix("/challenge") ? "確認のためのチャレンジを受け取ります。" : "Appleの端末確認データを送り、結果を受け取ります。")
-                        Button("確認データをコピー") {
-                            if let value = exchange.copyableRequest() { copy(value, for: 110) }
-                        }
-                        Text("ブラウザの「アプリの確認データ」へ貼り付けて送信し、結果をコピーして戻ります。")
-                            .font(.footnote)
-                        PasteButton(payloadType: String.self) { items in
-                            if let value = items.first, exchange.accept(value) {
-                                status = "結果を確認しています…"
-                            } else {
-                                status = "今回の結果ではありません。ブラウザで最新の結果をコピーしてください。"
+                        Text(step.phase.title)
+                            .font(.headline)
+                            .accessibilityIdentifier("deviceCheckStep")
+                        if exchange.pending != nil {
+                            Button(step.phase == .firstExchange ? "1回目の確認データをコピー" : "2回目の確認データをコピー") {
+                                copyCurrentRequest(step)
                             }
+                            Text("ブラウザの「アプリの確認データ」に貼って送信し、「結果をコピー」を押してから、ここでペーストしてください。")
+                                .font(.footnote)
+                            PasteButton(payloadType: String.self) { items in acceptResult(items.first) }
+                                .accessibilityLabel("結果を貼り付け")
+                            if let pasteNotice { Text(pasteNotice).foregroundStyle(.red) }
+                        } else if step.phase == .preparingProof {
+                            Text("操作は不要です。準備ができると、2回目のコピーボタンが表示されます。")
+                                .font(.footnote)
                         }
-                        .accessibilityLabel("結果を貼り付け")
-                    } header: { Text("3. 検証ページとのやり取り") }
+                    } header: { Text("進行状況") }
                 }
 
-                if running != nil {
+                if running != nil && status == nil {
                     Button("中止", role: .cancel) {
-                        running?.cancel()
-                        exchange.cancel()
+                        stop("中止しました。キーは作り直しません。")
                     }
                 }
-                if !status.isEmpty {
+                if let status {
                     Text(status)
                         .accessibilityIdentifier("deviceCheckStatus")
                 }
             }
             .navigationTitle("Phrabit 端末確認")
             .onAppear { refreshSavedState() }
-            .confirmationDialog("新しい検証用キーを1回だけ準備しますか？", isPresented: $askingToPrepareRetry, titleVisibility: .visible) {
-                Button("未登録を確認済み・準備する") { run(.prepareRetry) }
-                Button("キャンセル", role: .cancel) {}
-            } message: {
-                Text("担当者から前のキーが未登録で、前の検証枠が閉じていると案内された場合だけ進んでください。前のキーは削除されません。")
+            .task(id: exchange.step) { [step = exchange.step] in
+                guard let step else { return }
+                do {
+                    try await Task.sleep(for: .seconds(max(0, step.deadline.timeIntervalSinceNow)))
+                    guard exchange.step == step else { return }
+                    stopForTimeout(step)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    return
+                }
             }
         }
     }
 
     private func refreshSavedState() {
         do {
-            let saved = try keyStore.read()
-            fingerprint = try saved?.fingerprint()
-            savedKey = saved
+            hasRegisteredKey = try keyStore.read()?.phase == .registered
+            keyNotice = hasRegisteredKey ? "登録済みの端末キーを使います。" : "登録済みのキーが見つかりません。作り直さず、担当者にお知らせください。"
         } catch {
-            savedKey = nil
-            fingerprint = nil
-            status = "保存した端末キーを読み取れませんでした。"
+            hasRegisteredKey = false
+            keyNotice = "保存した端末キーを読み取れませんでした。作り直さず、担当者にお知らせください。"
         }
     }
 
-    private func copy(_ text: String, for seconds: TimeInterval) {
+    private func copyCurrentRequest(_ step: GuestProbeBrowserExchange.Step) {
+        guard let text = exchange.copyableRequest() else {
+            if step.deadline <= Date() { stopForTimeout(step) }
+            return
+        }
         UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: [
-            .localOnly: true, .expirationDate: Date().addingTimeInterval(seconds)
+            .localOnly: true, .expirationDate: step.deadline
         ])
     }
 
-    private func run(_ action: Action) {
-        guard running == nil else { return }
+    private func acceptResult(_ value: String?) {
+        guard let step = exchange.step else { return }
+        switch value.map(exchange.accept) ?? .wrongResult {
+        case .accepted:
+            pasteNotice = nil
+        case .wrongResult:
+            pasteNotice = "この回の結果ではありません。ブラウザで最新の「結果をコピー」を押してください。"
+        case .expired:
+            stopForTimeout(step)
+        }
+    }
+
+    private func stopForTimeout(_ step: GuestProbeBrowserExchange.Step) {
+        stop("確認を停止しました。\(step.phase.timeoutMessage) キーは作り直さず、この表示を担当者にお知らせください。")
+    }
+
+    private func stop(_ message: String) {
+        status = message
+        pasteNotice = nil
+        running?.cancel()
+        exchange.cancel()
+    }
+
+    private func run() {
+        guard hasRegisteredKey, previewURL != nil, running == nil else { return }
+        editingAddress = false
+        status = nil
+        pasteNotice = nil
         let api = GuestCheckJSONAPI(exchange: exchange.send)
         let flow = GuestDeviceCheckFlow(provider: AppleGuestAttest(), keyStore: keyStore, api: api)
-        status = "処理中…"
         running = Task { @MainActor in
             defer {
-                refreshSavedState()
+                exchange.cancel()
                 running = nil
             }
             do {
-                switch action {
-                case .prepare:
-                    fingerprint = try await flow.prepare()
-                    status = "この端末のキーを準備しました。"
-                case .prepareRetry:
-                    fingerprint = try await flow.prepareRegistrationRetry()
-                    address = ""
-                    status = "新しい検証用キーを準備しました。「キー指紋をコピー」で新しい指紋を担当者に渡し、新しい検証枠を待ってください。"
-                case .enroll:
-                    try await flow.enroll()
-                    status = "初回登録の結果を受け取りました。アプリを終了して開き直し、再確認してください。"
-                case .confirm:
-                    try await flow.confirm()
-                    status = "同じキーで再確認できました。"
-                }
+                try await flow.confirm()
+                try Task.checkCancellation()
+                status = "同じキーで再確認できました。"
             } catch is CancellationError {
-                status = "中止しました。キーは作り直しません。"
-            } catch GuestDeviceCheckError.unsupported {
-                status = "この端末ではApp Attestを利用できません。"
-            } catch GuestDeviceCheckError.invalidChallenge {
-                status = "確認データの有効期限が切れたか、内容を確認できませんでした。再送やキーの作り直しはせず、担当者にお知らせください。"
+                if status == nil { status = "中止しました。キーは作り直しません。" }
             } catch {
-                status = "確認できませんでした。キーを作り直さず、検証ページの表示を確認してください。"
+                guard !Task.isCancelled else { return }
+                status = "確認を停止しました。\(failureReason(error)) キーは作り直さず、この表示を担当者にお知らせください。"
             }
+        }
+    }
+
+    private func failureReason(_ error: Error) -> String {
+        if let failure = error as? GuestProbeBrowserExchange.Failure { return failure.message }
+        switch error as? GuestDeviceCheckError {
+        case .unsupported: return "この端末ではApp Attestを利用できません。"
+        case .invalidKey, .unsupportedKeyState, .storageUnavailable: return "保存した端末キーを読み取れませんでした。"
+        case .invalidChallenge: return "1回目の確認データが無効か、期限が切れています。"
+        case .invalidProof: return "端末が作った2回目の確認データの形式が正しくありません。"
+        default:
+            if error is DecodingError || exchange.step?.phase == .checkingResult {
+                return "ブラウザから受け取った結果の形式を確認できませんでした。"
+            }
+            if exchange.step?.phase == .preparingProof { return "端末が2回目の確認データを作成できませんでした。" }
+            return "端末確認を開始できませんでした。"
         }
     }
 }

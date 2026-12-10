@@ -32,6 +32,17 @@ jobs:
         run: node scripts/check-ios-prototype.mjs
       - name: Test the device flow with simulated keys and transport
         run: swift test --scratch-path "$RUNNER_TEMP/phrabit-guest-device-check-swift"
+      - name: Test the browser probe progress without signing or network
+        working-directory: native/ios/PhrabitCapture
+        run: |
+          set -euo pipefail
+          executable="$RUNNER_TEMP/phrabit-guest-probe-progress"
+          xcrun swiftc -parse-as-library \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift \
+            GuestDeviceProbe/GuestProbeBrowserExchange.swift \
+            ../../../scripts/test-ios-guest-probe-progress.swift -o "$executable"
+          "$executable"
       - name: Compile the iPhone-only DeviceCheck and Keychain adapters
         run: |
           set -euo pipefail
