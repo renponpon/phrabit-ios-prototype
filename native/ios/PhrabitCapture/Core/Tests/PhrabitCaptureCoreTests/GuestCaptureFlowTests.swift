@@ -5,6 +5,11 @@ import XCTest
 final class GuestCaptureFlowTests: XCTestCase {
     private let reset = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testRecordingHeadroomIsOnlyForTheOfflineGuestFixture() {
+        XCTAssertEqual(GuestCaptureFixture.maximumRecordingDuration, 14.8)
+        XCTAssertEqual(CaptureSession.maximumRecordingDuration, 20)
+    }
+
     func testConsentAlwaysPrecedesRecording() {
         let permissions: [CaptureTranslationHomeRules.MicrophonePermission] = [.notRequested, .denied, .allowed]
         for permission in permissions {

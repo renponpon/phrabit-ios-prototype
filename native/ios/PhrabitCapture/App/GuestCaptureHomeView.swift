@@ -54,7 +54,7 @@ private final class GuestPreviewProcessor: ObservableObject, CaptureProcessing {
 
     func transcribe(audio: Data, durationMilliseconds: Int, sessionID: UUID) async throws -> String {
         try Task.checkCancellation()
-        guard audio.isEmpty else { throw CaptureClientError.invalidInput }
+        guard audio.isEmpty, durationMilliseconds == 0 else { throw CaptureClientError.invalidInput }
         do {
             #if DEBUG && PHRABIT_GUEST_DEVICE_MOCK
             try fixture.checkAvailable(sessionID)

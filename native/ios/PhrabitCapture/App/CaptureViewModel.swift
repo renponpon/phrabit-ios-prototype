@@ -50,7 +50,8 @@ final class CaptureViewModel: ObservableObject {
         recorder.onTimeLimit = { [weak self] in
             guard let self else { return }
             if let recordingDuration = self.recordingDuration {
-                self.recordingFailed("\(Int(recordingDuration))秒に達したため録音を破棄しました。音声は送信していません。")
+                let seconds = recordingDuration.formatted(.number.precision(.fractionLength(0...1)))
+                self.recordingFailed("\(seconds)秒に達したため録音を破棄しました。音声は送信していません。")
                 return
             }
             #if PHRABIT_OFFLINE_TRANSLATION_HOME || PHRABIT_PREVIEW_TRANSLATION_HOME
@@ -213,14 +214,15 @@ final class CaptureViewModel: ObservableObject {
             return
         }
         let targetLanguage = session.language
-        let duration = recorder.completedDurationMilliseconds
+        let sendsAudio = processor.sendsAudio
+        let duration = sendsAudio ? recorder.completedDurationMilliseconds : 0
         operationTask = Task { [weak self] in
             defer { try? FileManager.default.removeItem(at: recordingURL) }
             guard let self else { return }
             do {
                 try Task.checkCancellation()
                 let audio: Data
-                if self.processor.sendsAudio {
+                if sendsAudio {
                     audio = try Data(contentsOf: recordingURL)
                     try FileManager.default.removeItem(at: recordingURL)
                 } else {
@@ -228,7 +230,7 @@ final class CaptureViewModel: ObservableObject {
                     audio = Data()
                 }
                 try Task.checkCancellation()
-                self.uploadMayHaveStarted = self.processor.sendsAudio
+                self.uploadMayHaveStarted = sendsAudio
                 let text = try await self.processor.transcribe(audio: audio, durationMilliseconds: duration, sessionID: identifier)
                 try Task.checkCancellation()
                 guard self.session.operationID == identifier else { return }

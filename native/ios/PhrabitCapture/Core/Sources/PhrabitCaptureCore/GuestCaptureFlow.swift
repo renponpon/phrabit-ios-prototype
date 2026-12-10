@@ -41,7 +41,7 @@ public struct GuestQuotaSnapshot: Equatable, Sendable {
 }
 
 public struct GuestCaptureFixture: Sendable {
-    public static let maximumRecordingDuration: TimeInterval = 15
+    public static let maximumRecordingDuration: TimeInterval = 14.8
     public private(set) var quota: GuestQuotaSnapshot
     public private(set) var simulatedIssue: GuestCaptureFeedback?
     private var submitted: Set<UUID> = []

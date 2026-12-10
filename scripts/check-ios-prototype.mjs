@@ -288,7 +288,7 @@ const checks = [
     assert.match(preview, /try await verifier\.verify\(\)[\s\S]*?confirmLocalRecording\(afterCheckFor: revision\)/);
     assert.match(preview, /CaptureViewModel\(processor: MockCaptureProcessor\(\), recordingAllowed: \{ access\.canRecordLocally \}\)/);
     assert.match(access, /canRecord && userID == localRecordingOwner/);
-    assert.match(model, /if self\.processor\.sendsAudio \{\s+audio = try Data\(contentsOf: recordingURL\)\s+try FileManager\.default\.removeItem\(at: recordingURL\)\s+\} else \{\s+self\.recorder\.discard\(recordingURL\)\s+audio = Data\(\)/);
+    assert.match(model, /let sendsAudio = processor\.sendsAudio[\s\S]*?if sendsAudio \{\s+audio = try Data\(contentsOf: recordingURL\)\s+try FileManager\.default\.removeItem\(at: recordingURL\)\s+\} else \{\s+self\.recorder\.discard\(recordingURL\)\s+audio = Data\(\)/);
     assert.match(read("App/AudioRecorder.swift"), /guard authorized\(\)/);
     assert.match(read("Shared/CaptureLaunchRequest.swift"), /\(0\.\.\.30\)\.contains\(age\)/);
     assert.match(workflow, /preview_mock_recording:[\s\S]*?default: false/);
@@ -422,7 +422,11 @@ const checks = [
     assert.match(guest, /AVAudioApplication\.requestRecordPermission/);
     assert.match(guest, /model\.stopAndTranslate/);
     assert.match(model, /maximumDuration: self\.recordingDuration \?\? CaptureSession\.maximumRecordingDuration/);
-    assert.match(core, /maximumRecordingDuration: TimeInterval = 15/);
+    assert.match(core, /maximumRecordingDuration: TimeInterval = 14\.8\b/);
+    assert.match(read("Core/Sources/PhrabitCaptureCore/CaptureSession.swift"), /maximumRecordingDuration: TimeInterval = 20\b/);
+    assert.match(model, /recordingDuration\.formatted\(\.number\.precision\(\.fractionLength\(0\.\.\.1\)\)\)/);
+    assert.match(model, /let duration = sendsAudio \? recorder\.completedDurationMilliseconds : 0/);
+    assert.match(guest, /guard audio\.isEmpty, durationMilliseconds == 0 else/);
     assert.match(core, /guard !submitted\.contains\(id\)/);
     assert.match(core, /!simulatedIssue\.consumesAttempt/);
     assert.match(overlay, /Debug:[\s\S]*?PHRABIT_OFFLINE_GUEST_HOME/);
