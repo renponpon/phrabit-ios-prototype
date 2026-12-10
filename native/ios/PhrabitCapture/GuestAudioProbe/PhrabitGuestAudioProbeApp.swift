@@ -75,7 +75,6 @@ private struct GuestAudioProbeView: View {
             Text("容量：\(result.bytes) バイト")
             Text("形式：\(format)・\(result.sampleRate) Hz・\(result.channels) ch")
         }
-        .textSelection(.enabled)
     }
 }
 

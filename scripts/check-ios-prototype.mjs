@@ -100,7 +100,7 @@ const checks = [
     assert.match(exchange, /2\/2 · 準備中[\s\S]*?2\/2 · 操作待ち/);
     assert.doesNotMatch(view + exchange, /AVAudio|AudioRecorder|Speech\b|URLSession|Bearer|x-phrabit-preview-pass/);
   }],
-  ["the recording format probe uses the same encoder, is local, and cannot be distributed", () => {
+  ["the recording format probe uses the same encoder and has isolated unsigned and internal-only builds", () => {
     const spec = read("guest-audio-probe.yml");
     const view = read("GuestAudioProbe/PhrabitGuestAudioProbeApp.swift");
     const metrics = read("GuestAudioProbe/GuestM4AMetrics.swift");
@@ -118,17 +118,17 @@ const checks = [
     assert.match(view, /guard discardFile\(\) else[\s\S]*?results\[sample\] = measured/);
     assert.match(metrics, /headroom = 14_800/);
     assert.match(reader, /kAudioFilePropertyAudioDataPacketCount/);
-    assert.doesNotMatch(view + metrics + reader, /URLSession|\/api\/|Data\(contentsOf:|AVAudioPlayer|ShareLink|UIPasteboard|UserDefaults|SecItem|DCAppAttest|GEMINI|OPENAI|SUPABASE/);
+    assert.doesNotMatch(view + metrics + reader, /URLSession|\/api\/|Data\(contentsOf:|AVAudioPlayer|ShareLink|UIPasteboard|textSelection\(|UserDefaults|SecItem|DCAppAttest|GEMINI|OPENAI|SUPABASE/);
     assert.match(workflow, /inputs\.confirm_unsigned[\s\S]*?CODE_SIGNING_ALLOWED=NO/);
     assert.doesNotMatch(workflow, /secrets\.|upload-artifact|altool|exportArchive/);
-    assert.doesNotMatch(readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8"), /guest-audio-probe/);
+    assert.match(workflow, /guestAudioProbeUnsignedReleaseSpec[\s\S]*?assertGuestAudioProbeBundle/);
   }],
   ["in-app device confirmation is unsigned by default and limited to its internal variant", () => {
     const spec = read("guest-device-in-app.yml");
     const otherSpecs = readdirSync(prototypeRoot).filter(file => file.endsWith(".yml") && file !== "guest-device-in-app.yml");
     const distribution = readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8");
     assert.doesNotMatch(otherSpecs.map(read).join("\n"), /GuestDeviceInApp|guest-device-in-app/i);
-    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app"\]'\), inputs\.offline_internal_variant\)/);
+    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe"\]'\), inputs\.offline_internal_variant\)/);
     assert.match(distribution, /if: \$\{\{ inputs\.offline_internal_variant == 'guest-device-in-app' \}\}\s+run: node --test scripts\/ios-guest-device-in-app.test.mjs/);
     const unsignedDevice = readFileSync(path.join(root, ".github/workflows/ios-guest-device-check.yml"), "utf8");
     assert.match(unsignedDevice, /guestDeviceInAppUnsignedReleaseSpec[\s\S]*?-configuration Release[\s\S]*?CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);
@@ -430,7 +430,7 @@ const checks = [
     assert.doesNotMatch(overlay, /Release:|PhrabitPreview|PHRABIT_LOCAL_LIVE_AUDIO/);
     const signingWorkflow = readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8");
     assert.doesNotMatch(read("project.yml") + signingWorkflow, /PHRABIT_OFFLINE_GUEST_(?:HOME|TESTFLIGHT)/);
-    assert.match(signingWorkflow, /\(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\)/);
+    assert.match(signingWorkflow, /\(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\)/);
     const unsignedWorkflow = readFileSync(path.join(root, ".github/workflows/ios-prototype.yml"), "utf8");
     assert.match(unsignedWorkflow, /inputs\.compile_translation_home[\s\S]*?PHRABIT_OFFLINE_TRANSLATION_HOME[\s\S]*?CODE_SIGNING_ALLOWED=NO/);
     assert.match(unsignedWorkflow, /inputs\.compile_guest_home[\s\S]*?guestUnsignedSpec\(\)[\s\S]*?-configuration Release[\s\S]*?CODE_SIGNING_ALLOWED=NO[\s\S]*?PhrabitOfflineGuestTestFlight/);

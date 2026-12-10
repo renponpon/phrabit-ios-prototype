@@ -22,11 +22,16 @@ const deviceMarker = 'PhrabitGuestDeviceProofOnly';
 const deviceInAppVariant = 'guest-device-in-app';
 const deviceInAppTarget = 'PhrabitGuestDeviceInApp';
 const deviceInAppMarker = 'PhrabitGuestDeviceInAppProofOnly';
+const audioProbeVariant = 'guest-audio-probe';
+const audioProbeTarget = 'PhrabitGuestAudioProbe';
+const audioProbeMarker = 'PhrabitGuestAudioProbeOnly';
+const audioProbeMicrophone = '録音ファイルの長さとサイズを測るために、ボタンを押したときだけマイクを使います。音声は送信せず、計測後に削除します。';
 const attestEntitlement = 'com.apple.developer.devicecheck.appattest-environment';
 const standaloneBuilds = new Map([
   [connectionVariant, { target: connectionTarget, marker: connectionMarker, spec: 'guest-connection.yml', inspection: 'connectionInspectionPassed' }],
   [deviceVariant, { target: deviceTarget, marker: deviceMarker, spec: 'guest-device-probe.yml', inspection: 'deviceProbeInspectionPassed' }],
-  [deviceInAppVariant, { target: deviceInAppTarget, marker: deviceInAppMarker, spec: 'guest-device-in-app.yml', inspection: 'deviceInAppInspectionPassed' }]
+  [deviceInAppVariant, { target: deviceInAppTarget, marker: deviceInAppMarker, spec: 'guest-device-in-app.yml', inspection: 'deviceInAppInspectionPassed' }],
+  [audioProbeVariant, { target: audioProbeTarget, marker: audioProbeMarker, spec: 'guest-audio-probe.yml', inspection: 'audioProbeInspectionPassed', microphone: audioProbeMicrophone }]
 ]);
 const offlineBuilds = new Map([
   ['startup-timing', {
@@ -249,8 +254,21 @@ export function guestDeviceInAppDistributionSpec(teamId, appUuid, buildNumber) {
 }
 
 export function guestDeviceInAppUnsignedReleaseSpec() {
-  const spec = guestDeviceInAppDistributionSpec('TESTTEAM01', '00000000-0000-0000-0000-000000000001', '1.1');
-  const target = spec.targets[deviceInAppTarget];
+  return standaloneUnsignedReleaseSpec(deviceInAppVariant);
+}
+
+export function guestAudioProbeDistributionSpec(teamId, appUuid, buildNumber) {
+  return standaloneDistributionSpec(standaloneBuilds.get(audioProbeVariant), teamId, appUuid, buildNumber);
+}
+
+export function guestAudioProbeUnsignedReleaseSpec() {
+  return standaloneUnsignedReleaseSpec(audioProbeVariant);
+}
+
+function standaloneUnsignedReleaseSpec(variant) {
+  const standalone = standaloneBuilds.get(variant);
+  const spec = standaloneDistributionSpec(standalone, 'TESTTEAM01', '00000000-0000-0000-0000-000000000001', '1.1');
+  const target = spec.targets[standalone.target];
   const { PRODUCT_BUNDLE_IDENTIFIER, ASSETCATALOG_COMPILER_APPICON_NAME, CURRENT_PROJECT_VERSION, SKIP_INSTALL } = target.settings.configs.Release;
   target.settings.configs.Release = {
     PRODUCT_BUNDLE_IDENTIFIER, ASSETCATALOG_COMPILER_APPICON_NAME, CURRENT_PROJECT_VERSION, SKIP_INSTALL,
@@ -285,7 +303,7 @@ function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, b
           DEVELOPMENT_TEAM: teamId,
           PROVISIONING_PROFILE_SPECIFIER: appUuid,
           CURRENT_PROJECT_VERSION: buildNumber,
-          ...(inApp ? {
+          ...(inApp || target === audioProbeTarget ? {
             PRODUCT_BUNDLE_IDENTIFIER: 'com.phrabit.app',
             ASSETCATALOG_COMPILER_APPICON_NAME: 'AppIcon'
           } : {}),
@@ -333,6 +351,30 @@ export function assertGuestDeviceInAppBundle(info, executable, entitlements, tea
   assert.ok(!executable.includes('x-vercel-protection-bypass'), 'Unexpected Vercel protection override');
 }
 
+export function assertGuestAudioProbeBundle(info, executable, buildNumber) {
+  assertStandaloneBundle(standaloneBuilds.get(audioProbeVariant), info, executable, buildNumber);
+  for (const marker of ['AVAudioRecorder', 'AudioFileOpenURL']) {
+    assert.ok(executable.includes(marker), `Missing local measurement implementation: ${marker}`);
+  }
+  for (const marker of ['/api/ios/', 'DCAppAttestService', 'SecItemAdd', 'SecItemUpdate', 'SecItemDelete', 'WKWebView', 'NSURLConnection', 'NSURLRequest', 'NWConnection', 'AVAudioPlayer', 'SpeechRecognizer', 'UIActivityViewController', 'UIPasteboard', 'NSUserDefaults']) {
+    assert.ok(!executable.includes(marker), `Unexpected recording probe executable marker: ${marker}`);
+  }
+}
+
+export function assertGuestAudioProbeEntitlements(entitlements, team) {
+  const appIdentity = team + '.com.phrabit.app';
+  assert.equal(entitlements['application-identifier'], appIdentity, 'Expected the existing iPhone app identity');
+  assert.equal(entitlements['com.apple.developer.team-identifier'], team, 'Expected the existing signing team');
+  assert.ok(entitlements['get-task-allow'] !== true, 'An internal upload must not permit debugging');
+  if (Object.hasOwn(entitlements, 'keychain-access-groups')) {
+    assert.deepEqual(entitlements['keychain-access-groups'], [appIdentity], 'Only the default Keychain group is allowed');
+  }
+  for (const key of [attestEntitlement, 'com.apple.security.application-groups', 'com.apple.developer.associated-domains',
+    'com.apple.developer.icloud-container-identifiers', 'com.apple.developer.ubiquity-container-identifiers', 'aps-environment']) {
+    assert.ok(!Object.hasOwn(entitlements, key), `Unexpected recording probe entitlement: ${key}`);
+  }
+}
+
 function assertDeviceProofBundle(standalone, info, executable, entitlements, team, buildNumber) {
   assertStandaloneBundle(standalone, info, executable, buildNumber);
   assert.equal(entitlements[attestEntitlement], 'production', 'Missing signed App Attest production entitlement');
@@ -344,14 +386,15 @@ function assertDeviceProofBundle(standalone, info, executable, entitlements, tea
   assert.ok(!executable.includes('/api/ios/guest/capture'), 'Unexpected capture route');
 }
 
-function assertStandaloneBundle({ target, marker }, info, executable, buildNumber) {
+function assertStandaloneBundle({ target, marker, microphone }, info, executable, buildNumber) {
   assert.equal(info.CFBundleIdentifier, 'com.phrabit.app');
   assert.equal(info.CFBundleExecutable, target);
   assert.equal(info.CFBundleVersion, buildNumber);
   assert.equal(info.CFBundleShortVersionString, '0.1.0');
   assert.equal(info[marker], true);
+  if (microphone) assert.equal(info.NSMicrophoneUsageDescription, microphone, 'Expected the recording probe microphone notice');
   for (const key of [
-    'ITSAppUsesNonExemptEncryption', 'ITSEncryptionExportComplianceCode', 'NSMicrophoneUsageDescription',
+    'ITSAppUsesNonExemptEncryption', 'ITSEncryptionExportComplianceCode', ...(microphone ? [] : ['NSMicrophoneUsageDescription']),
     'NSCameraUsageDescription', 'NSSpeechRecognitionUsageDescription', 'CFBundleURLTypes', 'NSAppTransportSecurity',
     'UIBackgroundModes', 'PhrabitPreviewAuthOnly', 'PhrabitDiagnosticsOnly', translationHomePilotMarker,
     ...Array.from(standaloneBuilds.values(), item => item.marker).filter(item => item !== marker),
@@ -359,7 +402,8 @@ function assertStandaloneBundle({ target, marker }, info, executable, buildNumbe
   ]) {
     assert.ok(!Object.hasOwn(info, key), `Unexpected connection bundle key: ${key}`);
   }
-  const disallowed = ['AVAudioRecorder', 'requestRecordPermission', 'CaptureHTTPProcessor', 'URLSession', 'supabase.co'];
+  const disallowed = ['CaptureHTTPProcessor', 'URLSession', 'supabase.co'];
+  if (!microphone) disallowed.push('AVAudioRecorder', 'requestRecordPermission');
   if (target !== deviceInAppTarget) disallowed.push('x-phrabit-preview-pass');
   for (const marker of disallowed) {
     assert.ok(!executable.includes(marker), `Unexpected connection executable marker: ${marker}`);
@@ -533,9 +577,13 @@ function main(stage) {
     const standalone = standaloneBuilds.get(state.offlineInternalVariant);
     if (standalone) {
       const { target, inspection } = standalone;
-      const inspectProofBundle = target === deviceTarget ? assertGuestDeviceProbeBundle
-        : target === deviceInAppTarget ? assertGuestDeviceInAppBundle : undefined;
-      const inspectDevicePackage = (appPath, label) => {
+      const inspectSignedBundle = target === deviceTarget ? assertGuestDeviceProbeBundle
+        : target === deviceInAppTarget ? assertGuestDeviceInAppBundle
+        : target === audioProbeTarget ? (info, executable, entitlements, team, buildNumber) => {
+          assertGuestAudioProbeBundle(info, executable, buildNumber);
+          assertGuestAudioProbeEntitlements(entitlements, team);
+        } : undefined;
+      const inspectSignedPackage = (appPath, label) => {
         assert.ok(!existsSync(path.join(appPath, 'PlugIns')), 'The standalone app must not contain extensions');
         run('codesign', ['--verify', '--strict', appPath], label + '-verify');
         const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(appPath, 'Info.plist')], label + '-info'));
@@ -543,7 +591,7 @@ function main(stage) {
         run('codesign', ['-d', '--xml', '--entitlements', signedEntitlements, appPath], label + '-entitlements');
         assert.ok(existsSync(signedEntitlements), 'Signed app does not contain entitlements');
         const entitlements = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', signedEntitlements], label + '-entitlements-plist'));
-        inspectProofBundle(info, readFileSync(path.join(appPath, target)), entitlements, state.teamId, state.buildNumber);
+        inspectSignedBundle(info, readFileSync(path.join(appPath, target)), entitlements, state.teamId, state.buildNumber);
       };
       assert.ok(state.previewAuthOnly === false && state.audioPilotMode === null && state.audioPilotVariant === 'none');
       const appUuid = state.profileUuids[target];
@@ -570,8 +618,8 @@ function main(stage) {
       const appPath = path.join(archivePath, 'Products/Applications', target + '.app');
       const executablePath = path.join(appPath, target);
       assert.ok(!existsSync(path.join(appPath, 'PlugIns')), 'The standalone app must not contain extensions');
-      if (inspectProofBundle) {
-        inspectDevicePackage(appPath, 'device-archive');
+      if (inspectSignedBundle) {
+        inspectSignedPackage(appPath, 'standalone-archive');
       } else {
         const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(appPath, 'Info.plist')], 'connection-bundle-info'));
         assertGuestConnectionBundle(info, readFileSync(executablePath), state.buildNumber);
@@ -581,15 +629,17 @@ function main(stage) {
       const symbols = run('xcrun', ['nm', '-m', executablePath], 'connection-symbols');
       inspectEncryptionEvidence(links, symbols);
       state.ipaPath = exportArchive(archivePath);
-      if (inspectProofBundle) {
+      if (inspectSignedBundle) {
         const exported = path.join(privateRoot, 'exported-probe');
-        run('ditto', ['-x', '-k', state.ipaPath, exported], 'device-ipa-unpack');
-        inspectDevicePackage(path.join(exported, 'Payload', target + '.app'), 'device-ipa');
+        run('ditto', ['-x', '-k', state.ipaPath, exported], 'standalone-ipa-unpack');
+        inspectSignedPackage(path.join(exported, 'Payload', target + '.app'), 'standalone-ipa');
       }
       state.offlineInspectionPassed = true;
       state[inspection] = true;
       saveState(state);
-      console.log(`Signed ${state.offlineInternalVariant} build ${state.buildNumber} exported for internal testing. No recording, extension, or export answers embedded.`);
+      const boundary = target === audioProbeTarget ? 'Manual local microphone only. No network, export answers or extensions.'
+        : 'No recording, extension, or export answers embedded.';
+      console.log(`Signed ${state.offlineInternalVariant} build ${state.buildNumber} exported for internal testing. ${boundary}`);
       return;
     }
     const infoProperties = JSON.parse(readFileSync(path.join(prototype, 'distribution.json'), 'utf8')).targets.PhrabitCapture.info.properties;
