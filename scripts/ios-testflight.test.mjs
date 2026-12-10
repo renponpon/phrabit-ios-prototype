@@ -7,12 +7,58 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { approvedPreviewProjectDigest, assertDistributionProfileAppAttestProduction, assertGuestConnectionBundle, assertGuestDeviceInAppBundle, assertGuestDeviceProbeBundle, assertTestFlightUploadAllowed, audioPilotMode, classifyCommandFailure, dependencyRevisions, distributionSpec, guestConnectionDistributionSpec, guestDeviceInAppDistributionSpec, guestDeviceInAppUnsignedReleaseSpec, guestDeviceProbeDistributionSpec, guestUnsignedSpec, inspectEncryptionEvidence, offlineInternalVariant, previewAuthPrivacyCategories, previewAuthSettings, targetSettingsArguments, validateExecution } from './ios-testflight.mjs';
 import { assertGuestAudioProbeBundle, assertGuestAudioProbeEntitlements, guestAudioProbeDistributionSpec, guestAudioProbeUnsignedReleaseSpec } from './ios-testflight.mjs';
+import { assertGuestFirstEnrollmentBundle, guestFirstEnrollmentDistributionSpec } from './ios-testflight.mjs';
 
 const approved = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'renponpon/phrabit-ios-prototype', GITHUB_REF: 'refs/heads/main', EXPECTED_COMMIT: 'a'.repeat(40), GITHUB_SHA: 'a'.repeat(40), RUNNER_TEMP: '/tmp/runner' };
 const appUuid = '11111111-1111-1111-1111-111111111111';
 const controlUuid = '22222222-2222-2222-2222-222222222222';
 const archivePilot = { IOS_AUDIO_PILOT_ACTION: 'archive', IOS_AUDIO_PILOT_VARIANT: 'translation-home' };
 const readyPilotUpload = { IOS_AUDIO_PILOT_ACTION: 'internal-upload', IOS_AUDIO_PILOT_VARIANT: 'translation-home', IOS_AUDIO_PILOT_NO_AUTO_DISTRIBUTION: 'true' };
+const enrollmentOrigin = 'https://phrabit-ios-enrollment-preview-123456789-renponpons-projects.vercel.app';
+
+test('enrollment signing pins a dedicated HTTPS origin and isolates the internal build', () => {
+  const mode = { IOS_OFFLINE_INTERNAL_VARIANT: 'guest-first-enrollment', IOS_FIRST_ENROLLMENT_ORIGIN: enrollmentOrigin, IOS_GUEST_NO_AUTO_DISTRIBUTION: 'true' };
+  assert.equal(offlineInternalVariant(mode), 'guest-first-enrollment');
+  for (const origin of ['', 'https://phrabit.com', enrollmentOrigin + '.invalid', enrollmentOrigin + '/api', enrollmentOrigin + '?x=1',
+    enrollmentOrigin + ':443', enrollmentOrigin + '\n', enrollmentOrigin.replace('enrollment', 'guest')]) {
+    assert.throws(() => offlineInternalVariant({ ...mode, IOS_FIRST_ENROLLMENT_ORIGIN: origin }), /isolated enrollment Preview/);
+  }
+  assert.throws(() => offlineInternalVariant({ ...mode, IOS_OFFLINE_INTERNAL_VARIANT: 'guest-home' }), /Only the enrollment build/);
+  assert.throws(() => offlineInternalVariant({ ...mode, IOS_GUEST_NO_AUTO_DISTRIBUTION: 'false' }), /automatic distribution/);
+  for (const flag of ['IOS_PREVIEW_AUTH_ONLY', 'IOS_PREVIEW_CAPTURE_CHECK', 'IOS_PREVIEW_MOCK_RECORDING', 'IOS_PREVIEW_AUDIO_ACCESS_ONLY']) {
+    assert.throws(() => offlineInternalVariant({ ...mode, [flag]: 'true' }), /exclude Preview modes/);
+  }
+  const spec = guestFirstEnrollmentDistributionSpec('TESTTEAM01', appUuid, '29.1', enrollmentOrigin);
+  assert.deepEqual(spec.include, ['guest-enrollment-probe.yml']);
+  assert.deepEqual(Object.keys(spec.targets), ['PhrabitGuestEnrollmentProbe']);
+  const target = spec.targets.PhrabitGuestEnrollmentProbe;
+  assert.equal(target.settings.configs.Release.PROVISIONING_PROFILE_SPECIFIER, appUuid);
+  assert.equal(target.info.properties.PhrabitGuestEnrollmentOrigin, enrollmentOrigin);
+  assert.equal(target.info.properties.PhrabitGuestFirstEnrollmentOnly, true);
+  const state = { offlineInternalVariant: 'guest-first-enrollment', previewAuthOnly: false, audioPilotMode: null,
+    audioPilotVariant: 'none', offlineInspectionPassed: true, deviceInAppInspectionPassed: true };
+  assert.throws(() => assertTestFlightUploadAllowed(state, 'none', 'guest-first-enrollment'), /standalone signed app inspection/);
+  assert.doesNotThrow(() => assertTestFlightUploadAllowed({ ...state, firstEnrollmentInspectionPassed: true }, 'none', 'guest-first-enrollment'));
+});
+
+test('enrollment bundle checks prevent recording, old key deletion, or unintended origins and entitlements', () => {
+  const info = { CFBundleIdentifier: 'com.phrabit.app', CFBundleExecutable: 'PhrabitGuestEnrollmentProbe', CFBundleVersion: '29.1',
+    CFBundleShortVersionString: '0.1.0', PhrabitGuestFirstEnrollmentOnly: true, PhrabitGuestEnrollmentOrigin: enrollmentOrigin };
+  const executable = Buffer.from(['com.phrabit.app.guest-first-enrollment.v1', '/api/ios/guest/challenge', '/api/ios/guest/register',
+    '/api/ios/guest/device-check', 'X-Phrabit-Enrollment-Ticket', 'DCAppAttestService', 'URLSession'].join(' '));
+  const entitlements = { 'application-identifier': 'TESTTEAM01.com.phrabit.app', 'com.apple.developer.team-identifier': 'TESTTEAM01',
+    'keychain-access-groups': ['TESTTEAM01.com.phrabit.app'], 'com.apple.developer.devicecheck.appattest-environment': 'production' };
+  const check = (plist = info, bytes = executable, permissions = entitlements) =>
+    assertGuestFirstEnrollmentBundle(plist, bytes, permissions, 'TESTTEAM01', '29.1', enrollmentOrigin);
+  assert.doesNotThrow(() => check());
+  assert.throws(() => check({ ...info, PhrabitGuestEnrollmentOrigin: 'https://phrabit.com' }));
+  assert.throws(() => check({ ...info, NSMicrophoneUsageDescription: 'synthetic' }));
+  assert.throws(() => check({ ...info, ITSAppUsesNonExemptEncryption: false }));
+  assert.throws(() => check(info, executable, { ...entitlements, 'keychain-access-groups': ['TESTTEAM01.other'] }));
+  for (const forbidden of ['AVAudioRecorder', '/api/ios/guest/capture', 'SecItemDelete', 'WKWebView', 'x-vercel-protection-bypass']) {
+    assert.throws(() => check(info, Buffer.concat([executable, Buffer.from(forbidden)])));
+  }
+});
 
 test('requires the exact approved main commit in the dedicated repository', () => { validateExecution(approved); });
 test('rejects another repository or branch', () => {
@@ -318,8 +364,8 @@ test('offline submissions require the inspected exact variant and are isolated f
   const workflow = readFileSync(new URL('../.github/workflows/ios-testflight.yml', import.meta.url), 'utf8');
   assert.match(workflow, /offline_internal_variant:\s+description:[^\r\n]+\s+type: choice\s+required: false\s+default: 'none'\s+options:\s+- 'none'\s+- startup-timing\s+- translation-home\s+- guest-home/);
   assert.match(workflow, /confirm_guest_no_auto_distribution:\s+description:[^\r\n]+\s+type: boolean\s+required: false\s+default: false/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_internal_only && inputs\.confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe"\]'\), inputs\.offline_internal_variant\)/);
-  assert.match(workflow, /name: Submit the inspected offline build for internal testing only\s+if: \$\{\{ inputs\.offline_internal_variant == 'startup-timing' \|\| inputs\.offline_internal_variant == 'translation-home' \|\| \(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\) \}\}\s+env:\s+IOS_OFFLINE_INTERNAL_VARIANT:[^\r\n]+\s+IOS_GUEST_NO_AUTO_DISTRIBUTION:[^\r\n]+[\s\S]*?run: node scripts\/ios-testflight\.mjs upload-offline/);
+  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_internal_only && inputs\.confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"\]'\), inputs\.offline_internal_variant\)/);
+  assert.match(workflow, /name: Submit the inspected offline build for internal testing only\s+if: \$\{\{ inputs\.offline_internal_variant == 'startup-timing' \|\| inputs\.offline_internal_variant == 'translation-home' \|\| \(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\) \}\}\s+env:\s+IOS_OFFLINE_INTERNAL_VARIANT:[^\r\n]+\s+IOS_GUEST_NO_AUTO_DISTRIBUTION:[^\r\n]+[\s\S]*?run: node scripts\/ios-testflight\.mjs upload-offline/);
   for (const setting of ['IOS_PREVIEW_PROJECT_REF', 'IOS_PREVIEW_PUBLISHABLE_KEY']) {
     assert.ok(workflow.includes(`${setting}: \${{ inputs.offline_internal_variant == 'none' && secrets.${setting} || '' }}`));
   }
@@ -339,7 +385,7 @@ test('signed connection uses only the standalone Release app and its existing pr
   assert.throws(() => guestConnectionDistributionSpec('invalid', appUuid, '18.1'));
   const workflow = readFileSync(new URL('../.github/workflows/ios-testflight.yml', import.meta.url), 'utf8');
   assert.match(workflow, /- guest-home\s+- guest-connection/);
-  assert.match(workflow, /IOS_CONTROL_PROFILE_BASE64: \$\{\{ !contains\(fromJSON\('\["guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe"\]'\), inputs\.offline_internal_variant\) && secrets\.IOS_CONTROL_PROFILE_BASE64 \|\| '' \}\}/);
+  assert.match(workflow, /IOS_CONTROL_PROFILE_BASE64: \$\{\{ !contains\(fromJSON\('\["guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"\]'\), inputs\.offline_internal_variant\) && secrets\.IOS_CONTROL_PROFILE_BASE64 \|\| '' \}\}/);
 });
 
 test('connection inspection rejects recording, direct network code and export answers', () => {

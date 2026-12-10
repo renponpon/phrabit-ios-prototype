@@ -22,6 +22,10 @@ const deviceMarker = 'PhrabitGuestDeviceProofOnly';
 const deviceInAppVariant = 'guest-device-in-app';
 const deviceInAppTarget = 'PhrabitGuestDeviceInApp';
 const deviceInAppMarker = 'PhrabitGuestDeviceInAppProofOnly';
+const firstEnrollmentVariant = 'guest-first-enrollment';
+const firstEnrollmentTarget = 'PhrabitGuestEnrollmentProbe';
+const firstEnrollmentMarker = 'PhrabitGuestFirstEnrollmentOnly';
+const firstEnrollmentOriginKey = 'PhrabitGuestEnrollmentOrigin';
 const audioProbeVariant = 'guest-audio-probe';
 const audioProbeTarget = 'PhrabitGuestAudioProbe';
 const audioProbeMarker = 'PhrabitGuestAudioProbeOnly';
@@ -31,6 +35,7 @@ const standaloneBuilds = new Map([
   [connectionVariant, { target: connectionTarget, marker: connectionMarker, spec: 'guest-connection.yml', inspection: 'connectionInspectionPassed' }],
   [deviceVariant, { target: deviceTarget, marker: deviceMarker, spec: 'guest-device-probe.yml', inspection: 'deviceProbeInspectionPassed' }],
   [deviceInAppVariant, { target: deviceInAppTarget, marker: deviceInAppMarker, spec: 'guest-device-in-app.yml', inspection: 'deviceInAppInspectionPassed' }],
+  [firstEnrollmentVariant, { target: firstEnrollmentTarget, marker: firstEnrollmentMarker, spec: 'guest-enrollment-probe.yml', inspection: 'firstEnrollmentInspectionPassed' }],
   [audioProbeVariant, { target: audioProbeTarget, marker: audioProbeMarker, spec: 'guest-audio-probe.yml', inspection: 'audioProbeInspectionPassed', microphone: audioProbeMicrophone }]
 ]);
 const offlineBuilds = new Map([
@@ -82,6 +87,12 @@ function assertAudioPilotVariant(variant, active) {
 
 export function offlineInternalVariant(environment) {
   const variant = environment.IOS_OFFLINE_INTERNAL_VARIANT ?? 'none';
+  const enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN ?? '';
+  if (variant === firstEnrollmentVariant) {
+    assertFirstEnrollmentOrigin(enrollmentOrigin);
+  } else {
+    assert.equal(enrollmentOrigin, '', 'Only the enrollment build may receive the enrollment origin');
+  }
   assert.equal(environment.IOS_GUEST_NO_AUTO_DISTRIBUTION ?? 'false', String(variant === offlineGuestVariant || standaloneBuilds.has(variant)), 'Guest TestFlight requires its own automatic distribution check');
   if (!standaloneBuilds.has(variant) && !offlineBuild(variant)) return variant;
   for (const other of ['IOS_PREVIEW_AUTH_ONLY', 'IOS_PREVIEW_CAPTURE_CHECK', 'IOS_PREVIEW_MOCK_RECORDING', 'IOS_PREVIEW_AUDIO_ACCESS_ONLY']) {
@@ -257,6 +268,15 @@ export function guestDeviceInAppUnsignedReleaseSpec() {
   return standaloneUnsignedReleaseSpec(deviceInAppVariant);
 }
 
+function assertFirstEnrollmentOrigin(origin) {
+  assert.ok(typeof origin === 'string' && /^https:\/\/phrabit-ios-enrollment-preview-[a-z0-9]{9,16}-renponpons-projects\.vercel\.app$/.test(origin) &&
+    new URL(origin).origin === origin, 'An exact isolated enrollment Preview origin is required');
+}
+
+export function guestFirstEnrollmentDistributionSpec(teamId, appUuid, buildNumber, origin) {
+  return standaloneDistributionSpec(standaloneBuilds.get(firstEnrollmentVariant), teamId, appUuid, buildNumber, origin);
+}
+
 export function guestAudioProbeDistributionSpec(teamId, appUuid, buildNumber) {
   return standaloneDistributionSpec(standaloneBuilds.get(audioProbeVariant), teamId, appUuid, buildNumber);
 }
@@ -278,11 +298,12 @@ function standaloneUnsignedReleaseSpec(variant) {
   return spec;
 }
 
-function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, buildNumber) {
+function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, buildNumber, enrollmentOrigin) {
   assert.match(teamId, /^[A-Z0-9]{10}$/);
   assert.match(appUuid, /^[A-F0-9-]{36}$/i);
   assert.match(buildNumber, /^[1-9]\d{0,3}\.[1-9]\d{0,3}$/);
   const inApp = target === deviceInAppTarget;
+  if (target === firstEnrollmentTarget) assertFirstEnrollmentOrigin(enrollmentOrigin);
   return {
     include: [spec],
     targets: {
@@ -311,6 +332,7 @@ function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, b
         } } },
         info: { properties: {
           [marker]: true,
+          ...(target === firstEnrollmentTarget ? { [firstEnrollmentOriginKey]: enrollmentOrigin } : {}),
           CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
           CFBundleShortVersionString: '$(MARKETING_VERSION)'
         } }
@@ -349,6 +371,31 @@ export function assertGuestDeviceInAppBundle(info, executable, entitlements, tea
     assert.ok(executable.includes(marker), 'Missing protected in-app verification implementation');
   }
   assert.ok(!executable.includes('x-vercel-protection-bypass'), 'Unexpected Vercel protection override');
+}
+
+export function assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber, origin) {
+  assertFirstEnrollmentOrigin(origin);
+  assertStandaloneBundle(standaloneBuilds.get(firstEnrollmentVariant), info, executable, buildNumber);
+  assert.equal(info[firstEnrollmentOriginKey], origin);
+  const identity = team + '.com.phrabit.app';
+  assert.equal(entitlements[attestEntitlement], 'production');
+  assert.equal(entitlements['application-identifier'], identity);
+  assert.equal(entitlements['com.apple.developer.team-identifier'], team);
+  assert.ok(entitlements['get-task-allow'] !== true);
+  if (Object.hasOwn(entitlements, 'keychain-access-groups')) {
+    assert.deepEqual(entitlements['keychain-access-groups'], [identity], 'Only the existing default Keychain group is allowed');
+  }
+  for (const key of ['com.apple.security.application-groups', 'com.apple.developer.associated-domains',
+    'com.apple.developer.icloud-container-identifiers', 'aps-environment']) {
+    assert.ok(!Object.hasOwn(entitlements, key), 'Unexpected enrollment entitlement');
+  }
+  for (const marker of ['com.phrabit.app.guest-first-enrollment.v1', '/api/ios/guest/challenge', '/api/ios/guest/register',
+    '/api/ios/guest/device-check', 'X-Phrabit-Enrollment-Ticket', 'DCAppAttestService']) {
+    assert.ok(executable.includes(marker), 'Missing first enrollment implementation');
+  }
+  for (const marker of ['/api/ios/guest/capture', 'WKWebView', 'SecItemDelete', 'x-vercel-protection-bypass', 'SFSpeechRecognizer', 'AVAudioEngine']) {
+    assert.ok(!executable.includes(marker), 'Unexpected enrollment executable capability');
+  }
 }
 
 export function assertGuestAudioProbeBundle(info, executable, buildNumber) {
@@ -397,12 +444,14 @@ function assertStandaloneBundle({ target, marker, microphone }, info, executable
     'ITSAppUsesNonExemptEncryption', 'ITSEncryptionExportComplianceCode', ...(microphone ? [] : ['NSMicrophoneUsageDescription']),
     'NSCameraUsageDescription', 'NSSpeechRecognitionUsageDescription', 'CFBundleURLTypes', 'NSAppTransportSecurity',
     'UIBackgroundModes', 'PhrabitPreviewAuthOnly', 'PhrabitDiagnosticsOnly', translationHomePilotMarker,
+    ...(target === firstEnrollmentTarget ? [] : [firstEnrollmentOriginKey]),
     ...Array.from(standaloneBuilds.values(), item => item.marker).filter(item => item !== marker),
     ...Array.from(offlineBuilds.values(), ({ marker }) => marker)
   ]) {
     assert.ok(!Object.hasOwn(info, key), `Unexpected connection bundle key: ${key}`);
   }
-  const disallowed = ['CaptureHTTPProcessor', 'URLSession', 'supabase.co'];
+  const disallowed = ['CaptureHTTPProcessor', 'supabase.co'];
+  if (target !== firstEnrollmentTarget) disallowed.push('URLSession');
   if (!microphone) disallowed.push('AVAudioRecorder', 'requestRecordPermission');
   if (target !== deviceInAppTarget) disallowed.push('x-phrabit-preview-pass');
   for (const marker of disallowed) {
@@ -527,7 +576,7 @@ function main(stage) {
       assert.equal(profile.TeamIdentifier[0], requireSecret('APPLE_TEAM_ID'));
       assert.equal(profile.Entitlements['application-identifier'], `${profile.TeamIdentifier[0]}.${bundleId}`);
       assert.equal(profile.Entitlements['get-task-allow'], false);
-      if (offlineVariant === deviceInAppVariant) {
+      if (offlineVariant === deviceInAppVariant || offlineVariant === firstEnrollmentVariant) {
         assertDistributionProfileAppAttestProduction(profile.Entitlements[attestEntitlement]);
       }
       assert.equal(profile.ProvisionedDevices, undefined);
@@ -561,7 +610,8 @@ function main(stage) {
     state.audioPilotMode = pilotMode;
     state.audioPilotVariant = pilotVariant;
     state.offlineInternalVariant = offlineVariant;
-    const spec = standalone ? standaloneDistributionSpec(standalone, state.teamId, profiles[0].UUID, state.buildNumber)
+    if (offlineVariant === firstEnrollmentVariant) state.enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN;
+    const spec = standalone ? standaloneDistributionSpec(standalone, state.teamId, profiles[0].UUID, state.buildNumber, state.enrollmentOrigin)
       : distributionSpec(state.teamId, profiles[0].UUID, profiles[1].UUID, state.buildNumber, previewSettings, offlineVariant, pilotVariant);
     writeFileSync(path.join(prototype, 'distribution.json'), JSON.stringify(spec), { mode: 0o600 });
     const provisioningProfiles = Object.fromEntries(requiredProfiles.map(([, bundleId], index) => [bundleId, profiles[index].UUID]));
@@ -579,6 +629,9 @@ function main(stage) {
       const { target, inspection } = standalone;
       const inspectSignedBundle = target === deviceTarget ? assertGuestDeviceProbeBundle
         : target === deviceInAppTarget ? assertGuestDeviceInAppBundle
+        : target === firstEnrollmentTarget ? (info, executable, entitlements, team, buildNumber) => {
+          assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber, state.enrollmentOrigin);
+        }
         : target === audioProbeTarget ? (info, executable, entitlements, team, buildNumber) => {
           assertGuestAudioProbeBundle(info, executable, buildNumber);
           assertGuestAudioProbeEntitlements(entitlements, team);
@@ -597,7 +650,7 @@ function main(stage) {
       const appUuid = state.profileUuids[target];
       assert.deepEqual(state.profileUuids, { [target]: appUuid });
       const spec = JSON.parse(readFileSync(path.join(prototype, 'distribution.json'), 'utf8'));
-      assert.deepEqual(spec, standaloneDistributionSpec(standalone, state.teamId, appUuid, state.buildNumber));
+      assert.deepEqual(spec, standaloneDistributionSpec(standalone, state.teamId, appUuid, state.buildNumber, state.enrollmentOrigin));
       assert.match(run('xcodebuild', ['-version'], 'xcode-version'), /^Xcode 26\./);
       assert.match(run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'), /^26\./);
       assert.deepEqual(assertInternalExport(true).provisioningProfiles, { 'com.phrabit.app': appUuid });
@@ -779,6 +832,9 @@ function main(stage) {
   } else if (stage === 'upload' || stage === 'upload-audio-pilot' || stage === 'upload-offline') {
     const state = readState();
     const requestedOfflineVariant = stage === 'upload-offline' ? offlineInternalVariant(environment) : 'none';
+    if (requestedOfflineVariant === firstEnrollmentVariant) {
+      assert.equal(environment.IOS_FIRST_ENROLLMENT_ORIGIN, state.enrollmentOrigin, 'Enrollment origin must match the inspected archive');
+    }
     assert.ok(stage !== 'upload-offline' || requestedOfflineVariant !== 'none', 'Explicit offline variant required for offline upload');
     const requestedPilotVariant = stage === 'upload-audio-pilot' ? environment.IOS_AUDIO_PILOT_VARIANT : 'none';
     if (stage === 'upload-audio-pilot') assert.equal(audioPilotMode(environment), 'internal-upload', 'Explicit internal audio pilot upload action required');
