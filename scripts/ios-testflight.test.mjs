@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { approvedPreviewProjectDigest, assertDistributionProfileAppAttestProduction, assertGuestConnectionBundle, assertGuestDeviceInAppBundle, assertGuestDeviceProbeBundle, assertTestFlightUploadAllowed, audioPilotMode, classifyCommandFailure, dependencyRevisions, distributionSpec, guestConnectionDistributionSpec, guestDeviceInAppDistributionSpec, guestDeviceInAppUnsignedReleaseSpec, guestDeviceProbeDistributionSpec, guestUnsignedSpec, inspectEncryptionEvidence, offlineInternalVariant, previewAuthPrivacyCategories, previewAuthSettings, targetSettingsArguments, validateExecution } from './ios-testflight.mjs';
 import { assertGuestAudioProbeBundle, assertGuestAudioProbeEntitlements, guestAudioProbeDistributionSpec, guestAudioProbeUnsignedReleaseSpec } from './ios-testflight.mjs';
-import { assertGuestFirstEnrollmentBundle, guestFirstEnrollmentDistributionSpec } from './ios-testflight.mjs';
+import { assertGuestFirstEnrollmentBundle, enrollmentExportExempt, guestFirstEnrollmentDistributionSpec, inspectEnrollmentExportEvidence } from './ios-testflight.mjs';
 
 const approved = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'renponpon/phrabit-ios-prototype', GITHUB_REF: 'refs/heads/main', EXPECTED_COMMIT: 'a'.repeat(40), GITHUB_SHA: 'a'.repeat(40), RUNNER_TEMP: '/tmp/runner' };
 const appUuid = '11111111-1111-1111-1111-111111111111';
@@ -58,6 +58,30 @@ test('enrollment bundle checks prevent recording, old key deletion, or unintende
   for (const forbidden of ['AVAudioRecorder', '/api/ios/guest/capture', 'SecItemDelete', 'WKWebView', 'x-vercel-protection-bypass']) {
     assert.throws(() => check(info, Buffer.concat([executable, Buffer.from(forbidden)])));
   }
+  const approvedCheck = plist => assertGuestFirstEnrollmentBundle(plist, executable, entitlements, 'TESTTEAM01', '29.1', enrollmentOrigin, true);
+  assert.doesNotThrow(() => approvedCheck({ ...info, ITSAppUsesNonExemptEncryption: false }));
+  assert.throws(() => approvedCheck(info));
+  assert.throws(() => approvedCheck({ ...info, ITSAppUsesNonExemptEncryption: 'false' }));
+  assert.throws(() => approvedCheck({ ...info, ITSAppUsesNonExemptEncryption: false, ITSEncryptionExportComplianceCode: 'fake' }));
+});
+
+test('export metadata is opt-in for the approved recheck bundle and must match the signed archive and IPA review', () => {
+  assert.equal(enrollmentExportExempt({}), false);
+  const mode = { IOS_OFFLINE_INTERNAL_VARIANT: 'guest-first-enrollment', IOS_ENROLLMENT_EXPORT_EXEMPT: 'true' };
+  assert.equal(enrollmentExportExempt(mode), true);
+  assert.throws(() => enrollmentExportExempt({ ...mode, IOS_OFFLINE_INTERNAL_VARIANT: 'guest-home' }), /limited/);
+  const info = enabled => guestFirstEnrollmentDistributionSpec('TESTTEAM01', appUuid, '30.1', enrollmentOrigin, enabled)
+    .targets.PhrabitGuestEnrollmentProbe.info.properties;
+  assert.ok(!Object.hasOwn(info(false), 'ITSAppUsesNonExemptEncryption'));
+  assert.equal(info(true).ITSAppUsesNonExemptEncryption, false);
+  const state = { offlineInternalVariant: 'guest-first-enrollment', previewAuthOnly: false, audioPilotMode: null,
+    audioPilotVariant: 'none', offlineInspectionPassed: true, firstEnrollmentInspectionPassed: true, enrollmentExportExempt: true };
+  assert.throws(() => assertTestFlightUploadAllowed(state, 'none', 'guest-first-enrollment'), /archive and IPA/);
+  assert.doesNotThrow(() => assertTestFlightUploadAllowed({ ...state, enrollmentExportInspectionPassed: true }, 'none', 'guest-first-enrollment'));
+  const links = '\t/System/Library/Frameworks/Security.framework/Security (compatibility version 1.0.0, current version 1.0.0)';
+  assert.doesNotThrow(() => inspectEnrollmentExportEvidence(links, '', []));
+  assert.throws(() => inspectEnrollmentExportEvidence(links, '', ['Unexpected.framework']), /Embedded libraries/);
+  assert.throws(() => inspectEnrollmentExportEvidence(links, '_EVP_EncryptInit_ex', []), /cryptography/);
 });
 
 test('requires the exact approved main commit in the dedicated repository', () => { validateExecution(approved); });

@@ -12,7 +12,6 @@ struct PhrabitGuestEnrollmentProbeApp: App {
 @MainActor
 private struct GuestEnrollmentProbeView: View {
     @State private var ticket = ""
-    @State private var phase: GuestAttestKey.Phase?
     @State private var ready = false
     @State private var busy = false
     @State private var result = ""
@@ -23,24 +22,31 @@ private struct GuestEnrollmentProbeView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("ログインは不要です。この試験専用の端末キーを使います。既存のキーは変更しません。")
-                    Text("Appleと検証先に端末確認データだけを送ります。録音・翻訳・計測値の送信は行いません。")
+                    Text("29.1で登録した試験用キーを再確認します。ログインや初回登録のやり直しは不要です。")
+                    Text("検証先に端末確認データだけを送ります。録音・翻訳・計測値の送信は行いません。")
                 }
                 Section("端末確認") {
                     SecureField("本人用の検証コード", text: $ticket)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .disabled(busy)
-                    Text(phase == .registered ? "この試験用のキーで登録済み" :
-                         phase == .awaitingConfirmation ? "登録結果が未確認です。同じキーで再確認します。" : "この試験では未登録")
-                    Button(phase == .registered || phase == .awaitingConfirmation ? "同じキーで再確認" : "初回登録を試す") {
+                    Text(ready ? "登録済みの試験用キーを使います。" : "登録済みの試験用キーがありません。キーは作り直しません。")
+                    Button("同じキーで再確認") {
                         guard !busy, ready, let endpoint else { return }
                         busy = true
                         result = "検証中…"
                         Task { await run(endpoint) }
                     }
                     .disabled(!ready || busy || endpoint == nil)
-                    if !result.isEmpty {
+                }
+                Section("エラー表示（模擬・通信なし）") {
+                    Button("期限切れ表示を試す") { showSimulation(.expired) }
+                        .disabled(busy)
+                    Button("通信エラー表示を試す") { showSimulation(.offline) }
+                        .disabled(busy)
+                }
+                if !result.isEmpty {
+                    Section("結果") {
                         Text(result)
                     }
                 }
@@ -48,7 +54,7 @@ private struct GuestEnrollmentProbeView: View {
                     Text("このビルドには検証先が設定されていません。")
                 }
             }
-            .navigationTitle("ゲストの初回登録")
+            .navigationTitle("ゲスト端末の再確認")
         }
         .onAppear { readStoredPhase() }
     }
@@ -59,12 +65,15 @@ private struct GuestEnrollmentProbeView: View {
 
     private func readStoredPhase() {
         do {
-            phase = try keyStore.read()?.phase
-            ready = true
+            ready = try keyStore.read()?.phase == .registered
         } catch {
             ready = false
             result = "試験用キーの保存先を読み取れませんでした。キーは変更していません。"
         }
+    }
+
+    private func showSimulation(_ failure: GuestEnrollmentCheckFailure) {
+        result = "模擬表示：\n" + failure.message
     }
 
     private func run(_ endpoint: GuestEnrollmentEndpoint) async {
@@ -74,23 +83,35 @@ private struct GuestEnrollmentProbeView: View {
         }
         let transport = GuestEnrollmentTransport()
         let api = GuestCheckJSONAPI { route, body in
-            try await transport.exchange(endpoint.request(for: route, body: body))
+            let request = try endpoint.request(for: route, body: body)
+            return try GuestEnrollmentCheckFailure.checked(try await transport.exchange(request))
         }
-        let flow = GuestDeviceCheckFlow(provider: AppleGuestAttest(), keyStore: keyStore, api: api)
+        let flow = GuestDeviceCheckFlow(provider: AppleGuestAttest(), keyStore: RegisteredEnrollmentKey(store: keyStore), api: api)
         do {
-            switch try keyStore.read()?.phase {
-            case .registered, .awaitingConfirmation:
-                try await flow.confirm()
-                result = "同じ試験用キーで再確認できました。"
-            case .allocated, nil:
-                _ = try await flow.prepare()
-                try await flow.enroll()
-                result = "ログインなしで初回登録できました。"
-            }
+            try await flow.confirm()
+            result = "同じ試験用キーで再確認できました。"
         } catch GuestDeviceCheckError.unsupported {
             result = "この端末ではAppleの端末確認を利用できません。"
         } catch {
-            result = "確認できませんでした。検証コード・期限・通信を確認してください。キーは作り直しません。"
+            result = GuestEnrollmentCheckFailure.from(error).message
         }
+    }
+}
+
+@MainActor
+private struct RegisteredEnrollmentKey: GuestAttestKeyStore {
+    let store: KeychainGuestAttestKeyStore
+
+    func read() throws -> GuestAttestKey? {
+        guard let key = try store.read(), key.phase == .registered else { return nil }
+        return key
+    }
+
+    func insert(_ key: GuestAttestKey) throws {
+        throw GuestDeviceCheckError.storageUnavailable
+    }
+
+    func replace(_ old: GuestAttestKey, with new: GuestAttestKey) throws {
+        throw GuestDeviceCheckError.storageUnavailable
     }
 }

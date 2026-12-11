@@ -37,7 +37,7 @@ targets:
     info:
       path: Generated/GuestEnrollmentProbe-Info.plist
       properties:
-        CFBundleDisplayName: Phrabit初回登録
+        CFBundleDisplayName: Phrabit端末再確認
         PhrabitGuestEnrollmentOrigin: ""
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}

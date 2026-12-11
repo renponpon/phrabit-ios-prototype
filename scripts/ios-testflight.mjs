@@ -26,6 +26,7 @@ const firstEnrollmentVariant = 'guest-first-enrollment';
 const firstEnrollmentTarget = 'PhrabitGuestEnrollmentProbe';
 const firstEnrollmentMarker = 'PhrabitGuestFirstEnrollmentOnly';
 const firstEnrollmentOriginKey = 'PhrabitGuestEnrollmentOrigin';
+const exportExemptionKey = 'ITSAppUsesNonExemptEncryption';
 const audioProbeVariant = 'guest-audio-probe';
 const audioProbeTarget = 'PhrabitGuestAudioProbe';
 const audioProbeMarker = 'PhrabitGuestAudioProbeOnly';
@@ -93,6 +94,7 @@ export function offlineInternalVariant(environment) {
   } else {
     assert.equal(enrollmentOrigin, '', 'Only the enrollment build may receive the enrollment origin');
   }
+  enrollmentExportExempt(environment);
   assert.equal(environment.IOS_GUEST_NO_AUTO_DISTRIBUTION ?? 'false', String(variant === offlineGuestVariant || standaloneBuilds.has(variant)), 'Guest TestFlight requires its own automatic distribution check');
   if (!standaloneBuilds.has(variant) && !offlineBuild(variant)) return variant;
   for (const other of ['IOS_PREVIEW_AUTH_ONLY', 'IOS_PREVIEW_CAPTURE_CHECK', 'IOS_PREVIEW_MOCK_RECORDING', 'IOS_PREVIEW_AUDIO_ACCESS_ONLY']) {
@@ -101,6 +103,15 @@ export function offlineInternalVariant(environment) {
   assert.equal(audioPilotMode(environment), null, 'Offline internal builds exclude an audio pilot');
   assert.ok(!environment.IOS_PREVIEW_PROJECT_REF && !environment.IOS_PREVIEW_PUBLISHABLE_KEY, 'Offline internal builds must not receive Preview settings');
   return variant;
+}
+
+export function enrollmentExportExempt(environment) {
+  const approval = environment.IOS_ENROLLMENT_EXPORT_EXEMPT ?? 'false';
+  assert.ok(['true', 'false'].includes(approval), 'Invalid enrollment export approval');
+  if (approval === 'true') {
+    assert.equal(environment.IOS_OFFLINE_INTERNAL_VARIANT, firstEnrollmentVariant, 'Export approval is limited to the enrollment probe');
+  }
+  return approval === 'true';
 }
 
 export function previewAuthSettings(environment) {
@@ -154,6 +165,10 @@ export function assertTestFlightUploadAllowed(state, requestedPilotVariant, requ
     assert.ok(state.offlineInternalVariant === requestedOfflineVariant && state.previewAuthOnly === false &&
       state.audioPilotMode === null && state.audioPilotVariant === 'none' && state.offlineInspectionPassed === true, 'Offline upload requires an exact variant match and a completed offline binary check');
     if (standalone) assert.equal(state[standalone.inspection], true, 'Upload requires the standalone signed app inspection');
+    if (state.enrollmentExportExempt === true) {
+      assert.equal(requestedOfflineVariant, firstEnrollmentVariant, 'Export approval is limited to the enrollment probe');
+      assert.equal(state.enrollmentExportInspectionPassed, true, 'Export exemption requires the archive and IPA checks');
+    }
     return;
   }
   assert.equal(state.offlineInternalVariant ?? 'none', 'none', 'Offline builds require their separate internal upload stage');
@@ -174,6 +189,11 @@ export function inspectEncryptionEvidence(linkedLibraries, symbols) {
   const knownThirdParty = /BoringSSL|CryptoBoringWrapper|CXKCP|\/lib(?:crypto|ssl|sodium|mbedtls)[.\d]|\b_(?:SSL_new|EVP_EncryptInit_ex|sodium_init)\b/i;
   assert.ok(!knownThirdParty.test(libraries.join('\n') + '\n' + symbols), 'Third-party cryptography indicators require manual review');
   return libraries.some(library => /\/(?:CryptoKit|Security)\.framework\//.test(library));
+}
+
+export function inspectEnrollmentExportEvidence(linkedLibraries, symbols, embeddedFrameworks) {
+  assert.deepEqual(embeddedFrameworks, [], 'Embedded libraries require a new encryption review');
+  assert.ok(inspectEncryptionEvidence(linkedLibraries, symbols), 'The expected Apple OS cryptography link is missing');
 }
 
 export function dependencyRevisions(contents) {
@@ -273,8 +293,8 @@ function assertFirstEnrollmentOrigin(origin) {
     new URL(origin).origin === origin, 'An exact isolated enrollment Preview origin is required');
 }
 
-export function guestFirstEnrollmentDistributionSpec(teamId, appUuid, buildNumber, origin) {
-  return standaloneDistributionSpec(standaloneBuilds.get(firstEnrollmentVariant), teamId, appUuid, buildNumber, origin);
+export function guestFirstEnrollmentDistributionSpec(teamId, appUuid, buildNumber, origin, exportExempt = false) {
+  return standaloneDistributionSpec(standaloneBuilds.get(firstEnrollmentVariant), teamId, appUuid, buildNumber, origin, exportExempt);
 }
 
 export function guestAudioProbeDistributionSpec(teamId, appUuid, buildNumber) {
@@ -298,11 +318,13 @@ function standaloneUnsignedReleaseSpec(variant) {
   return spec;
 }
 
-function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, buildNumber, enrollmentOrigin) {
+function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, buildNumber, enrollmentOrigin, exportExempt = false) {
   assert.match(teamId, /^[A-Z0-9]{10}$/);
   assert.match(appUuid, /^[A-F0-9-]{36}$/i);
   assert.match(buildNumber, /^[1-9]\d{0,3}\.[1-9]\d{0,3}$/);
   const inApp = target === deviceInAppTarget;
+  assert.equal(typeof exportExempt, 'boolean');
+  assert.ok(!exportExempt || target === firstEnrollmentTarget, 'Export approval is limited to the enrollment probe');
   if (target === firstEnrollmentTarget) assertFirstEnrollmentOrigin(enrollmentOrigin);
   return {
     include: [spec],
@@ -333,6 +355,7 @@ function standaloneDistributionSpec({ target, marker, spec }, teamId, appUuid, b
         info: { properties: {
           [marker]: true,
           ...(target === firstEnrollmentTarget ? { [firstEnrollmentOriginKey]: enrollmentOrigin } : {}),
+          ...(exportExempt ? { [exportExemptionKey]: false } : {}),
           CFBundleVersion: '$(CURRENT_PROJECT_VERSION)',
           CFBundleShortVersionString: '$(MARKETING_VERSION)'
         } }
@@ -373,9 +396,10 @@ export function assertGuestDeviceInAppBundle(info, executable, entitlements, tea
   assert.ok(!executable.includes('x-vercel-protection-bypass'), 'Unexpected Vercel protection override');
 }
 
-export function assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber, origin) {
+export function assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber, origin, exportExempt = false) {
   assertFirstEnrollmentOrigin(origin);
-  assertStandaloneBundle(standaloneBuilds.get(firstEnrollmentVariant), info, executable, buildNumber);
+  assertStandaloneBundle(standaloneBuilds.get(firstEnrollmentVariant), info, executable, buildNumber, exportExempt);
+  if (exportExempt) assert.equal(info[exportExemptionKey], false, 'The approved export exemption must be the Boolean NO');
   assert.equal(info[firstEnrollmentOriginKey], origin);
   const identity = team + '.com.phrabit.app';
   assert.equal(entitlements[attestEntitlement], 'production');
@@ -389,7 +413,7 @@ export function assertGuestFirstEnrollmentBundle(info, executable, entitlements,
     'com.apple.developer.icloud-container-identifiers', 'aps-environment']) {
     assert.ok(!Object.hasOwn(entitlements, key), 'Unexpected enrollment entitlement');
   }
-  for (const marker of ['com.phrabit.app.guest-first-enrollment.v1', '/api/ios/guest/challenge', '/api/ios/guest/register',
+  for (const marker of ['com.phrabit.app.guest-first-enrollment.v1', '/api/ios/guest/challenge',
     '/api/ios/guest/device-check', 'X-Phrabit-Enrollment-Ticket', 'DCAppAttestService']) {
     assert.ok(executable.includes(marker), 'Missing first enrollment implementation');
   }
@@ -433,7 +457,7 @@ function assertDeviceProofBundle(standalone, info, executable, entitlements, tea
   assert.ok(!executable.includes('/api/ios/guest/capture'), 'Unexpected capture route');
 }
 
-function assertStandaloneBundle({ target, marker, microphone }, info, executable, buildNumber) {
+function assertStandaloneBundle({ target, marker, microphone }, info, executable, buildNumber, exportExempt = false) {
   assert.equal(info.CFBundleIdentifier, 'com.phrabit.app');
   assert.equal(info.CFBundleExecutable, target);
   assert.equal(info.CFBundleVersion, buildNumber);
@@ -441,7 +465,8 @@ function assertStandaloneBundle({ target, marker, microphone }, info, executable
   assert.equal(info[marker], true);
   if (microphone) assert.equal(info.NSMicrophoneUsageDescription, microphone, 'Expected the recording probe microphone notice');
   for (const key of [
-    'ITSAppUsesNonExemptEncryption', 'ITSEncryptionExportComplianceCode', ...(microphone ? [] : ['NSMicrophoneUsageDescription']),
+    ...(exportExempt && target === firstEnrollmentTarget ? [] : [exportExemptionKey]),
+    'ITSEncryptionExportComplianceCode', ...(microphone ? [] : ['NSMicrophoneUsageDescription']),
     'NSCameraUsageDescription', 'NSSpeechRecognitionUsageDescription', 'CFBundleURLTypes', 'NSAppTransportSecurity',
     'UIBackgroundModes', 'PhrabitPreviewAuthOnly', 'PhrabitDiagnosticsOnly', translationHomePilotMarker,
     ...(target === firstEnrollmentTarget ? [] : [firstEnrollmentOriginKey]),
@@ -610,8 +635,12 @@ function main(stage) {
     state.audioPilotMode = pilotMode;
     state.audioPilotVariant = pilotVariant;
     state.offlineInternalVariant = offlineVariant;
-    if (offlineVariant === firstEnrollmentVariant) state.enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN;
-    const spec = standalone ? standaloneDistributionSpec(standalone, state.teamId, profiles[0].UUID, state.buildNumber, state.enrollmentOrigin)
+    if (offlineVariant === firstEnrollmentVariant) {
+      state.enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN;
+      state.enrollmentExportExempt = enrollmentExportExempt(environment);
+    }
+    const spec = standalone ? standaloneDistributionSpec(standalone, state.teamId, profiles[0].UUID, state.buildNumber,
+      state.enrollmentOrigin, state.enrollmentExportExempt)
       : distributionSpec(state.teamId, profiles[0].UUID, profiles[1].UUID, state.buildNumber, previewSettings, offlineVariant, pilotVariant);
     writeFileSync(path.join(prototype, 'distribution.json'), JSON.stringify(spec), { mode: 0o600 });
     const provisioningProfiles = Object.fromEntries(requiredProfiles.map(([, bundleId], index) => [bundleId, profiles[index].UUID]));
@@ -630,7 +659,8 @@ function main(stage) {
       const inspectSignedBundle = target === deviceTarget ? assertGuestDeviceProbeBundle
         : target === deviceInAppTarget ? assertGuestDeviceInAppBundle
         : target === firstEnrollmentTarget ? (info, executable, entitlements, team, buildNumber) => {
-          assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber, state.enrollmentOrigin);
+          assertGuestFirstEnrollmentBundle(info, executable, entitlements, team, buildNumber,
+            state.enrollmentOrigin, state.enrollmentExportExempt);
         }
         : target === audioProbeTarget ? (info, executable, entitlements, team, buildNumber) => {
           assertGuestAudioProbeBundle(info, executable, buildNumber);
@@ -644,13 +674,20 @@ function main(stage) {
         run('codesign', ['-d', '--xml', '--entitlements', signedEntitlements, appPath], label + '-entitlements');
         assert.ok(existsSync(signedEntitlements), 'Signed app does not contain entitlements');
         const entitlements = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', signedEntitlements], label + '-entitlements-plist'));
-        inspectSignedBundle(info, readFileSync(path.join(appPath, target)), entitlements, state.teamId, state.buildNumber);
+        const executable = path.join(appPath, target);
+        inspectSignedBundle(info, readFileSync(executable), entitlements, state.teamId, state.buildNumber);
+        if (state.enrollmentExportExempt === true) {
+          const frameworks = path.join(appPath, 'Frameworks');
+          inspectEnrollmentExportEvidence(run('xcrun', ['otool', '-L', executable], label + '-export-links'),
+            run('xcrun', ['nm', '-m', executable], label + '-export-symbols'), existsSync(frameworks) ? readdirSync(frameworks) : []);
+        }
       };
       assert.ok(state.previewAuthOnly === false && state.audioPilotMode === null && state.audioPilotVariant === 'none');
       const appUuid = state.profileUuids[target];
       assert.deepEqual(state.profileUuids, { [target]: appUuid });
       const spec = JSON.parse(readFileSync(path.join(prototype, 'distribution.json'), 'utf8'));
-      assert.deepEqual(spec, standaloneDistributionSpec(standalone, state.teamId, appUuid, state.buildNumber, state.enrollmentOrigin));
+      assert.deepEqual(spec, standaloneDistributionSpec(standalone, state.teamId, appUuid, state.buildNumber,
+        state.enrollmentOrigin, state.enrollmentExportExempt));
       assert.match(run('xcodebuild', ['-version'], 'xcode-version'), /^Xcode 26\./);
       assert.match(run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'), /^26\./);
       assert.deepEqual(assertInternalExport(true).provisioningProfiles, { 'com.phrabit.app': appUuid });
@@ -689,8 +726,10 @@ function main(stage) {
       }
       state.offlineInspectionPassed = true;
       state[inspection] = true;
+      if (state.enrollmentExportExempt === true) state.enrollmentExportInspectionPassed = true;
       saveState(state);
       const boundary = target === audioProbeTarget ? 'Manual local microphone only. No network, export answers or extensions.'
+        : state.enrollmentExportExempt === true ? 'No recording or extension; approved Apple OS-only export declaration verified.'
         : 'No recording, extension, or export answers embedded.';
       console.log(`Signed ${state.offlineInternalVariant} build ${state.buildNumber} exported for internal testing. ${boundary}`);
       return;
@@ -834,6 +873,7 @@ function main(stage) {
     const requestedOfflineVariant = stage === 'upload-offline' ? offlineInternalVariant(environment) : 'none';
     if (requestedOfflineVariant === firstEnrollmentVariant) {
       assert.equal(environment.IOS_FIRST_ENROLLMENT_ORIGIN, state.enrollmentOrigin, 'Enrollment origin must match the inspected archive');
+      assert.equal(enrollmentExportExempt(environment), state.enrollmentExportExempt, 'Export approval must match the inspected archive');
     }
     assert.ok(stage !== 'upload-offline' || requestedOfflineVariant !== 'none', 'Explicit offline variant required for offline upload');
     const requestedPilotVariant = stage === 'upload-audio-pilot' ? environment.IOS_AUDIO_PILOT_VARIANT : 'none';

@@ -71,10 +71,15 @@ on:
           - guest-audio-probe
           - guest-first-enrollment
       enrollment_preview_origin:
-        description: 初回登録専用PreviewのHTTPSオリジン（コードや秘密値は入れない）
+        description: 端末再確認専用PreviewのHTTPSオリジン（コードや秘密値は入れない）
         type: string
         required: false
         default: ''
+      confirm_enrollment_export_exempt:
+        description: 端末再確認版のみ、本人がApple OS標準暗号に限定した申告設定を承認済み
+        type: boolean
+        required: false
+        default: false
       confirm_guest_no_auto_distribution:
         description: ゲスト試作の提出前に、既存の本人グループのみ・自動配布なしを確認済み
         type: boolean
@@ -139,6 +144,7 @@ jobs:
           IOS_OFFLINE_INTERNAL_VARIANT: ${{ inputs.offline_internal_variant }}
           IOS_GUEST_NO_AUTO_DISTRIBUTION: ${{ inputs.confirm_guest_no_auto_distribution }}
           IOS_FIRST_ENROLLMENT_ORIGIN: ${{ inputs.enrollment_preview_origin }}
+          IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           IOS_PREVIEW_PROJECT_REF: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           IOS_PREVIEW_PUBLISHABLE_KEY: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PUBLISHABLE_KEY || '' }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -172,6 +178,7 @@ jobs:
           IOS_OFFLINE_INTERNAL_VARIANT: ${{ inputs.offline_internal_variant }}
           IOS_GUEST_NO_AUTO_DISTRIBUTION: ${{ inputs.confirm_guest_no_auto_distribution }}
           IOS_FIRST_ENROLLMENT_ORIGIN: ${{ inputs.enrollment_preview_origin }}
+          IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
