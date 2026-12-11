@@ -8,11 +8,14 @@ import PhrabitCaptureCore
 #if PHRABIT_GUEST_DEVICE_MOCK && (!DEBUG || !PHRABIT_OFFLINE_GUEST_HOME || PHRABIT_OFFLINE_GUEST_TESTFLIGHT || PHRABIT_LOCAL_LIVE_AUDIO || PHRABIT_PREVIEW_TRANSLATION_HOME)
 #error("The guest device mock requires the isolated, offline Debug build.")
 #endif
+#if PHRABIT_GUEST_OWNER_VOICE && (PHRABIT_OFFLINE_GUEST_TESTFLIGHT || PHRABIT_GUEST_DEVICE_MOCK || PHRABIT_LOCAL_LIVE_AUDIO || PHRABIT_PREVIEW_TRANSLATION_HOME || PHRABIT_OFFLINE_STARTUP_TIMING || PHRABIT_OFFLINE_TRANSLATION_HOME || PHRABIT_OFFLINE_GUEST_HOME)
+#error("The owner voice rehearsal cannot be combined with another variant.")
+#endif
 
 @main
 @MainActor
 struct PhrabitCaptureApp: App {
-    #if !(PHRABIT_OFFLINE_GUEST_TESTFLIGHT || (DEBUG && PHRABIT_OFFLINE_GUEST_HOME))
+    #if !(PHRABIT_OFFLINE_GUEST_TESTFLIGHT || PHRABIT_GUEST_OWNER_VOICE || (DEBUG && PHRABIT_OFFLINE_GUEST_HOME))
     @StateObject private var preview = CapturePreviewAuthLaunch()
     @Environment(\.scenePhase) private var scenePhase
     #endif
@@ -26,6 +29,14 @@ struct PhrabitCaptureApp: App {
                     .preferredColorScheme(.dark)
             } else {
                 ContentUnavailableView("試作版の設定を確認できません", systemImage: "exclamationmark.triangle")
+            }
+            #elseif PHRABIT_GUEST_OWNER_VOICE
+            if Bundle.main.object(forInfoDictionaryKey: "PhrabitGuestOwnerVoiceOnly") as? Bool == true,
+               Bundle.main.object(forInfoDictionaryKey: "PhrabitPreviewAuthOnly") == nil {
+                GuestCaptureHomeView()
+                    .preferredColorScheme(.dark)
+            } else {
+                Text("この検証版は設定されていません。")
             }
             #elseif DEBUG && PHRABIT_OFFLINE_GUEST_HOME
             GuestCaptureHomeView()
@@ -57,7 +68,7 @@ struct PhrabitCaptureApp: App {
         }
     }
 
-    #if !(PHRABIT_OFFLINE_GUEST_TESTFLIGHT || (DEBUG && PHRABIT_OFFLINE_GUEST_HOME))
+    #if !(PHRABIT_OFFLINE_GUEST_TESTFLIGHT || PHRABIT_GUEST_OWNER_VOICE || (DEBUG && PHRABIT_OFFLINE_GUEST_HOME))
     private func recordingView(model: CaptureViewModel, access: CaptureAccessController, diagnostics: CaptureConnectionDiagnostics? = nil, localPreview: Bool = false, audioPilot: Bool = false) -> some View {
         captureLifecycle(CaptureView(model: model, access: access, diagnostics: diagnostics, localPreview: localPreview, audioPilot: audioPilot), model: model)
     }

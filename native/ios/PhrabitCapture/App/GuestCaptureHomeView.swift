@@ -1,4 +1,4 @@
-#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT || (DEBUG && (PHRABIT_OFFLINE_GUEST_HOME || PHRABIT_OFFLINE_TRANSLATION_HOME))
+#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT || PHRABIT_GUEST_OWNER_VOICE || (DEBUG && (PHRABIT_OFFLINE_GUEST_HOME || PHRABIT_OFFLINE_TRANSLATION_HOME))
 import AVFAudio
 import Combine
 import Foundation
@@ -20,8 +20,19 @@ private final class GuestPreviewConsent: ObservableObject {
 }
 
 @MainActor
-private final class GuestPreviewProcessor: ObservableObject, CaptureProcessing {
-    let sendsAudio = false
+private final class GuestPreviewProcessor: ObservableObject, CaptureCombinedProcessing {
+    var sendsAudio: Bool {
+        #if PHRABIT_GUEST_OWNER_VOICE
+        return ownerClient != nil
+        #else
+        return false
+        #endif
+    }
+    #if PHRABIT_GUEST_OWNER_VOICE
+    @Published private(set) var ownerClient: GuestOwnerVoiceClient?
+
+    func useOwnerWindow(_ client: GuestOwnerVoiceClient?) { ownerClient = client }
+    #endif
     @Published private(set) var fixture: GuestCaptureFixture
     @Published private(set) var feedback: GuestCaptureFeedback?
     #if DEBUG && PHRABIT_GUEST_DEVICE_MOCK
@@ -45,6 +56,12 @@ private final class GuestPreviewProcessor: ObservableObject, CaptureProcessing {
     }
 
     func beginRecording() -> Bool {
+        #if PHRABIT_GUEST_OWNER_VOICE
+        if let ownerClient {
+            feedback = ownerClient.ready ? nil : .serviceBudget
+            return ownerClient.ready
+        }
+        #endif
         if fixture.quota.nextReset <= Date() { simulate(fixture.simulatedIssue) }
         feedback = fixture.quota.remaining == 0 ? .daily : nil
         return feedback == nil
@@ -78,6 +95,16 @@ private final class GuestPreviewProcessor: ObservableObject, CaptureProcessing {
     func translate(text: String, to language: CaptureLanguage, sessionID: UUID) async throws -> CaptureTranslation {
         try await MockTranslator().translate(to: language)
     }
+
+    func recognizeAndTranslate(audio: Data, durationMilliseconds: Int, to language: CaptureLanguage,
+                               sessionID: UUID) async throws -> CaptureTranslation {
+        #if PHRABIT_GUEST_OWNER_VOICE
+        guard let ownerClient else { throw CaptureClientError.unavailable }
+        return try await ownerClient.submit(audio: audio, durationMilliseconds: durationMilliseconds, language: language, sessionID: sessionID)
+        #else
+        throw CaptureClientError.unavailable
+        #endif
+    }
 }
 
 @MainActor
@@ -93,6 +120,12 @@ struct GuestCaptureHomeView: View {
     @State private var step: Step?
     @State private var requesting = false
     @State private var permission: CaptureTranslationHomeRules.MicrophonePermission
+    #if PHRABIT_GUEST_OWNER_VOICE
+    @State private var ownerTicket = ""
+    @State private var ownerAgreed = false
+    @State private var ownerChecking = false
+    @State private var ownerStatus = ""
+    #endif
 
     init() {
         let consent = GuestPreviewConsent()
@@ -122,6 +155,10 @@ struct GuestCaptureHomeView: View {
                 VStack(alignment: .leading, spacing: 17) {
                     #if DEBUG && PHRABIT_GUEST_DEVICE_MOCK
                     Text("端末確認・翻訳は模擬 · 外部に送信しません")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                    #elseif PHRABIT_GUEST_OWNER_VOICE
+                    Text(processor.sendsAudio ? "本人限定 · 停止して翻訳を押すと送信" : "見本モード · 外部に送信しません")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tint)
                     #else
@@ -171,7 +208,11 @@ struct GuestCaptureHomeView: View {
     private func setupView(_ page: Step) -> some View {
         switch page {
         case .consent:
+            #if PHRABIT_GUEST_OWNER_VOICE
+            title("音声を翻訳する前に", detail: "初期の見本モードではデータを送りません。実音声の試験には別途同意が必要です。")
+            #else
             title("音声を翻訳する前に", detail: "実接続版では、「停止して翻訳」を押したときだけ翻訳に必要なデータを送信します。この試作は送信しません。")
+            #endif
             LabeledContent("録音した音声", value: "OpenAIで文字起こし")
             LabeledContent("認識した日本語", value: "Geminiで翻訳")
             Text("同意は設定でいつでも取り消せます。").foregroundStyle(.secondary)
@@ -201,12 +242,18 @@ struct GuestCaptureHomeView: View {
             primary("アプリの翻訳画面へ", action: dismissPlacement)
             Button("あとで追加する", action: dismissPlacement)
         case .settings:
-            title("設定", detail: consent.allowed ? "音声送信の説明に同意済み" : "音声送信への同意なし")
+            title("設定", detail: "マイクとロック画面の設定")
             Button("ロック画面への追加方法") { step = .placement }
+            #if PHRABIT_GUEST_OWNER_VOICE
+            ownerWindowSettings
+            #endif
             if consent.allowed {
-                Button("音声送信の同意を取り消す", role: .destructive) {
+                Button("録音の同意を取り消す", role: .destructive) {
                     model.cancel()
                     consent.setAllowed(false)
+                    #if PHRABIT_GUEST_OWNER_VOICE
+                    clearOwnerWindow()
+                    #endif
                     processor.clearFeedback()
                     step = nil
                 }
@@ -235,7 +282,8 @@ struct GuestCaptureHomeView: View {
             Button("音声を送らず見本を見る") { step = .sample }
         } else if let issue = processor.feedback {
             title(issue.title, detail: feedbackDetails(issue))
-            Text(issue.consumesAttempt ? "実接続ならこの試行は1回分です。この試作では送信していません。" : "音声は送信していません。")
+            Text(processor.sendsAudio ? "本人用の試験枠を確認してください。" :
+                 issue.consumesAttempt ? "模擬試行は1回分です。音声は送信していません。" : "音声は送信していません。")
                 .font(.callout)
             primary("翻訳画面へ戻る") { model.cancel(); processor.clearFeedback() }
             Button("音声を送らず見本を見る") {
@@ -253,29 +301,31 @@ struct GuestCaptureHomeView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                quotaSummary
+                if !processor.sendsAudio { quotaSummary }
                 primary("話す", action: requestRecording)
                 Button("ロック画面への追加方法") { step = .placement }
             case .preparing:
                 ProgressView("録音の準備中")
                 Button("キャンセル", action: model.cancel)
             case .recording:
-                title("録音中", detail: "15秒以内に停止してください。この試作では音声を外部に送りません。")
+                title("録音中", detail: processor.sendsAudio ?
+                      "14.8秒以内に停止してください。「停止して翻訳」を押すまで送信しません。" :
+                      "14.8秒以内に停止してください。この見本では音声を外部に送りません。")
                 primary("停止して翻訳", action: model.stopAndTranslate)
                 Button("キャンセル", action: model.cancel)
             case .recognizing, .translating:
                 #if DEBUG && PHRABIT_GUEST_DEVICE_MOCK
                 ProgressView("端末確認と翻訳を模擬検証しています")
                 #else
-                ProgressView("見本を表示しています")
+                ProgressView(processor.sendsAudio ? "認識と翻訳をしています" : "見本を表示しています")
                 #endif
                 Button("キャンセル", action: model.cancel)
             case .result(let translation):
-                result(translation, title: "訳文の見本")
-                quotaSummary
+                result(translation, title: processor.sendsAudio ? "翻訳結果" : "訳文の見本")
+                if !processor.sendsAudio { quotaSummary }
                 primary("戻る", action: model.cancel)
             case .failed(let message):
-                title("録音を完了できませんでした", detail: message)
+                title("翻訳を完了できませんでした", detail: message)
                 primary("翻訳画面へ戻る", action: model.cancel)
             }
         }
@@ -346,7 +396,10 @@ struct GuestCaptureHomeView: View {
     }
 
     private func requestRecording() {
-        guard model.isMock, !model.session.isBusy, !requesting else { return }
+        guard !model.session.isBusy, !requesting else { return }
+        #if PHRABIT_GUEST_OWNER_VOICE
+        guard !ownerChecking else { return }
+        #endif
         permission = Self.currentPermission
         switch GuestCaptureEntry(consent: consent.allowed, permission: permission) {
         case .consent: step = .consent
@@ -356,6 +409,57 @@ struct GuestCaptureHomeView: View {
             if processor.beginRecording() { model.startRecording() }
         }
     }
+
+    #if PHRABIT_GUEST_OWNER_VOICE
+    private var ownerWindowSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("本人限定・実音声1回").font(.headline)
+            Text("案内を受けた場合だけ、個人情報を含まない短い日本語で試してください。「停止して翻訳」で録音がOpenAIへ、認識した日本語がGoogle Geminiへ送られます。")
+                .font(.footnote)
+            SecureField("検証用コード", text: $ownerTicket)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .disabled(ownerChecking)
+            Toggle("上記の送信に同意する", isOn: $ownerAgreed)
+                .disabled(ownerChecking)
+                .onChange(of: ownerAgreed) { _, agreed in
+                    if !agreed { clearOwnerWindow() }
+                }
+            Button("本人用の枠を確認（音声なし）", action: checkOwnerWindow)
+                .disabled(ownerChecking || !ownerAgreed || ownerTicket.isEmpty || processor.sendsAudio)
+            if processor.sendsAudio { Button("実音声をやめて見本に戻す", action: clearOwnerWindow) }
+            if !ownerStatus.isEmpty { Text(ownerStatus).font(.footnote) }
+        }
+    }
+
+    private func clearOwnerWindow() {
+        ownerTicket = ""
+        ownerAgreed = false
+        ownerStatus = ""
+        processor.useOwnerWindow(nil)
+    }
+
+    private func checkOwnerWindow() {
+        guard !ownerChecking, ownerAgreed else { return }
+        ownerChecking = true
+        ownerStatus = "枠を確認中（音声なし）"
+        let ticket = ownerTicket.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        ownerTicket = ""
+        Task {
+            defer { ownerChecking = false }
+            do {
+                let origin = Bundle.main.object(forInfoDictionaryKey: "PhrabitGuestOwnerVoiceOrigin") as? String ?? ""
+                let client = try GuestOwnerVoiceClient(origin: origin, ticket: ticket)
+                try await client.checkWithoutAudio()
+                guard ownerAgreed else { return }
+                processor.useOwnerWindow(client)
+                ownerStatus = "実音声の本人用枠を確認しました（音声未送信）。"
+            } catch {
+                ownerStatus = "本人用の枠を確認できませんでした。音声は送信していません。"
+            }
+        }
+    }
+    #endif
 
     private func handleLockScreen() {
         guard phase == .active, CaptureLaunchRequest.consume() else { return }

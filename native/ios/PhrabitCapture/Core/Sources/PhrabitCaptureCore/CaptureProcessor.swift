@@ -7,6 +7,12 @@ public protocol CaptureProcessing {
     func translate(text: String, to language: CaptureLanguage, sessionID: UUID) async throws -> CaptureTranslation
 }
 
+@MainActor
+public protocol CaptureCombinedProcessing: CaptureProcessing {
+    func recognizeAndTranslate(audio: Data, durationMilliseconds: Int, to language: CaptureLanguage,
+                               sessionID: UUID) async throws -> CaptureTranslation
+}
+
 public struct MockCaptureProcessor: CaptureProcessing {
     public let sendsAudio = false
 

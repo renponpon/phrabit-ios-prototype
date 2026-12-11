@@ -231,6 +231,17 @@ final class CaptureViewModel: ObservableObject {
                 }
                 try Task.checkCancellation()
                 self.uploadMayHaveStarted = sendsAudio
+                if sendsAudio, let combined = self.processor as? any CaptureCombinedProcessing {
+                    let translation = try await combined.recognizeAndTranslate(audio: audio, durationMilliseconds: duration,
+                                                                              to: targetLanguage, sessionID: identifier)
+                    try Task.checkCancellation()
+                    guard self.recordingAllowed() else { self.cancel(); return }
+                    guard !translation.sourceText.isEmpty, translation.sourceText.utf16.count <= 500 else { throw CaptureClientError.invalidResponse }
+                    guard self.session.recognitionCompleted(for: identifier) else { return }
+                    self.recognizedText = translation.sourceText
+                    self.session.complete(translation, for: identifier)
+                    return
+                }
                 let text = try await self.processor.transcribe(audio: audio, durationMilliseconds: duration, sessionID: identifier)
                 try Task.checkCancellation()
                 guard self.session.operationID == identifier else { return }

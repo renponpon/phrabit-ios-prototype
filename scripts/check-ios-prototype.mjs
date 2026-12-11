@@ -54,6 +54,7 @@ const checks = [
     const swiftSources = listFiles(prototypeRoot)
       .filter((file) => file.endsWith(".swift") && path.basename(file) !== "Package.swift" && !file.includes(`${path.sep}Tests${path.sep}`))
       .filter((file) => !["GuestConnection", "GuestConnectionTests", "GuestAttest", "GuestDeviceProbe", "GuestDeviceInApp", "GuestEnrollmentProbe"].includes(path.relative(prototypeRoot, file).split(path.sep)[0]))
+      .filter((file) => path.relative(prototypeRoot, file) !== path.join("App", "GuestOwnerVoiceClient.swift"))
       .map((file) => readFileSync(file, "utf8"))
       .join("\n");
     assert.doesNotMatch(swiftSources, /https?:\/\/|GEMINI_API_KEY|OPENAI_API_KEY|SUPABASE|import Speech|FoundationModels/);
@@ -128,7 +129,7 @@ const checks = [
     const otherSpecs = readdirSync(prototypeRoot).filter(file => file.endsWith(".yml") && file !== "guest-device-in-app.yml");
     const distribution = readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8");
     assert.doesNotMatch(otherSpecs.map(read).join("\n"), /GuestDeviceInApp|guest-device-in-app/i);
-    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"\]'\), inputs\.offline_internal_variant\)/);
+    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\)/);
     assert.match(distribution, /if: \$\{\{ inputs\.offline_internal_variant == 'guest-device-in-app' \}\}\s+run: node --test scripts\/ios-guest-device-in-app.test.mjs/);
     const unsignedDevice = readFileSync(path.join(root, ".github/workflows/ios-guest-device-check.yml"), "utf8");
     assert.match(unsignedDevice, /guestDeviceInAppUnsignedReleaseSpec[\s\S]*?-configuration Release[\s\S]*?CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);
@@ -410,11 +411,11 @@ const checks = [
     const core = read("Core/Sources/PhrabitCaptureCore/GuestCaptureFlow.swift");
     const overlay = read("guest-preview.yml");
     const model = read("App/CaptureViewModel.swift");
-    assert.match(app, /#if !\(PHRABIT_OFFLINE_GUEST_TESTFLIGHT \|\| \(DEBUG && PHRABIT_OFFLINE_GUEST_HOME\)\)\s+@StateObject private var preview/);
+    assert.match(app, /#if !\(PHRABIT_OFFLINE_GUEST_TESTFLIGHT \|\| PHRABIT_GUEST_OWNER_VOICE \|\| \(DEBUG && PHRABIT_OFFLINE_GUEST_HOME\)\)\s+@StateObject private var preview/);
     assert.match(app, /#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT && \(PHRABIT_LOCAL_LIVE_AUDIO[^\n]+\)\s+#error/);
     assert.match(app, /#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT\s+if[^\n]+PhrabitOfflineGuestTestFlight[^\n]+\n[^\n]+PhrabitPreviewAuthOnly[^\n]+\n\s+GuestCaptureHomeView\(\)[\s\S]*?#elseif DEBUG && PHRABIT_OFFLINE_GUEST_HOME\s+GuestCaptureHomeView\(\)[\s\S]*?#else\s+switch preview\.mode/);
-    assert.match(guest, /^#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT \|\| \(DEBUG && \(PHRABIT_OFFLINE_GUEST_HOME \|\| PHRABIT_OFFLINE_TRANSLATION_HOME\)\)/);
-    assert.match(guest, /let sendsAudio = false/);
+    assert.match(guest, /^#if PHRABIT_OFFLINE_GUEST_TESTFLIGHT \|\| PHRABIT_GUEST_OWNER_VOICE \|\| \(DEBUG && \(PHRABIT_OFFLINE_GUEST_HOME \|\| PHRABIT_OFFLINE_TRANSLATION_HOME\)\)/);
+    assert.match(guest, /var sendsAudio: Bool \{\s*#if PHRABIT_GUEST_OWNER_VOICE\s+return ownerClient != nil\s+#else\s+return false\s+#endif/);
     assert.doesNotMatch(guest, /URLSession|CaptureHTTPProcessor|CapturePreviewAuthLaunch|ASWebAuthenticationSession|https?:/);
     assert.match(guest, /recordingAllowed: \{ consent\.allowed && Self\.currentPermission == \.allowed \}/);
     assert.match(guest, /CaptureLaunchRequest\.consume\(\)[\s\S]*?requestRecording\(\)/);
@@ -434,7 +435,7 @@ const checks = [
     assert.doesNotMatch(overlay, /Release:|PhrabitPreview|PHRABIT_LOCAL_LIVE_AUDIO/);
     const signingWorkflow = readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8");
     assert.doesNotMatch(read("project.yml") + signingWorkflow, /PHRABIT_OFFLINE_GUEST_(?:HOME|TESTFLIGHT)/);
-    assert.match(signingWorkflow, /\(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\)/);
+    assert.match(signingWorkflow, /\(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\)/);
     const unsignedWorkflow = readFileSync(path.join(root, ".github/workflows/ios-prototype.yml"), "utf8");
     assert.match(unsignedWorkflow, /inputs\.compile_translation_home[\s\S]*?PHRABIT_OFFLINE_TRANSLATION_HOME[\s\S]*?CODE_SIGNING_ALLOWED=NO/);
     assert.match(unsignedWorkflow, /inputs\.compile_guest_home[\s\S]*?guestUnsignedSpec\(\)[\s\S]*?-configuration Release[\s\S]*?CODE_SIGNING_ALLOWED=NO[\s\S]*?PhrabitOfflineGuestTestFlight/);
