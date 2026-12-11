@@ -40,8 +40,27 @@ test("no microphone data is sent at launch, on timer, or without a live one-shot
   assert.match(model, /onTimeLimit = \{[\s\S]*?録音を破棄しました。音声は送信していません。/);
   assert.match(model, /recorder\.stop\(\)[\s\S]*?combined\.recognizeAndTranslate/);
   assert.match(client, /KeychainGuestAttestKeyStore\(scope: \.firstEnrollmentProbe\)/);
-  assert.match(client, /guard status\.mode == "live"/);
-  assert.match(client, /guard ready else[\s\S]*?attempted = true[\s\S]*?request\("capture", body: audio/);
+  assert.match(client, /expiresAt = try await checkWindow\(expectedMode: "live"\)/);
+  assert.match(client, /guard status\.mode == expectedMode/);
+  assert.match(client, /guard ready, let expiresAt else[\s\S]*?attempted = true[\s\S]*?request\("capture", body: audio/);
   assert.match(client, /request\("status", body: nil, mediaType: nil\)/);
   assert.doesNotMatch(client, /generateKey\(|attestKey\(|UserDefaults|SecItemDelete|\/api\/ios\/guest\/register|OPENAI_API_KEY|GEMINI_API_KEY/);
+});
+
+test("the no-recording check uses the same capture signature, existing key, and sends no request body", () => {
+  const client = read("App/GuestOwnerVoiceClient.swift");
+  const scene = read("App/GuestCaptureHomeView.swift");
+  const probe = client.split("func verifySignatureWithoutRecording()")[1].split("private func checkWindow")[0];
+  assert.match(probe, /checkWindow\(expectedMode: "mock"\)/);
+  assert.match(probe, /Data\("phrabit-owner-voice-no-recording-v1"\.utf8\)/);
+  assert.match(probe, /signatureHeaders\(for: sample/);
+  assert.match(probe, /request\("signature", body: nil, mediaType: nil, headers: proof\)/);
+  assert.match(probe, /reply\.status == "verified", reply\.requestId == requestId/);
+  assert.doesNotMatch(probe, /request\("capture"|submit\(|recorder|useOwnerWindow/);
+  assert.match(client, /signatureHeaders\(for: audio/);
+  assert.match(client, /func signatureHeaders[\s\S]*?ios-guest-preview-v1[\s\S]*?generateAssertion\(key\.identifier/);
+  const action = scene.split("private func checkOwnerSignature()")[1].split("private func clearOwnerWindow")[0];
+  assert.match(scene, /Button\("端末の署名を確認（録音なし）", action: checkOwnerSignature\)/);
+  assert.match(action, /client\.verifySignatureWithoutRecording\(\)/);
+  assert.doesNotMatch(action, /useOwnerWindow|checkWithoutAudio|requestRecording|requestMicrophone/);
 });

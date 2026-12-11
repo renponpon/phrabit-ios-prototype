@@ -413,13 +413,19 @@ struct GuestCaptureHomeView: View {
     #if PHRABIT_GUEST_OWNER_VOICE
     private var ownerWindowSettings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("本人限定・実音声1回").font(.headline)
-            Text("案内を受けた場合だけ、個人情報を含まない短い日本語で試してください。「停止して翻訳」で録音がOpenAIへ、認識した日本語がGoogle Geminiへ送られます。")
+            Text("本人用の検証").font(.headline)
+            Text("署名確認では録音せず、登録済みの端末キーで作った署名だけを検証先に送ります。翻訳は行いません。")
                 .font(.footnote)
             SecureField("検証用コード", text: $ownerTicket)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(ownerChecking)
+            Button("端末の署名を確認（録音なし）", action: checkOwnerSignature)
+                .disabled(ownerChecking || ownerTicket.isEmpty || processor.sendsAudio)
+            if !ownerStatus.isEmpty { Text(ownerStatus).font(.footnote) }
+            Divider()
+            Text("実音声試験は別途案内された場合だけ。「停止して翻訳」で録音がOpenAIへ、認識した日本語がGoogle Geminiへ送られます。")
+                .font(.footnote)
             Toggle("上記の送信に同意する", isOn: $ownerAgreed)
                 .disabled(ownerChecking)
                 .onChange(of: ownerAgreed) { _, agreed in
@@ -428,7 +434,27 @@ struct GuestCaptureHomeView: View {
             Button("本人用の枠を確認（音声なし）", action: checkOwnerWindow)
                 .disabled(ownerChecking || !ownerAgreed || ownerTicket.isEmpty || processor.sendsAudio)
             if processor.sendsAudio { Button("実音声をやめて見本に戻す", action: clearOwnerWindow) }
-            if !ownerStatus.isEmpty { Text(ownerStatus).font(.footnote) }
+        }
+    }
+
+    private func checkOwnerSignature() {
+        guard !ownerChecking, !processor.sendsAudio else { return }
+        ownerChecking = true
+        ownerStatus = "端末の署名を確認中（録音なし）"
+        let ticket = ownerTicket.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        ownerTicket = ""
+        Task {
+            defer { ownerChecking = false }
+            do {
+                let origin = Bundle.main.object(forInfoDictionaryKey: "PhrabitGuestOwnerVoiceOrigin") as? String ?? ""
+                let client = try GuestOwnerVoiceClient(origin: origin, ticket: ticket)
+                try await client.verifySignatureWithoutRecording()
+                ownerStatus = "既存キーの署名を確認できました。録音・翻訳はしていません。"
+            } catch GuestOwnerVoiceClient.SignatureCheckError.rejected {
+                ownerStatus = "端末の署名が検証先で拒否されました。キーを作り直す必要はありません。"
+            } catch {
+                ownerStatus = "署名を確認できませんでした。案内された枠とコードを確認してください。録音はしていません。"
+            }
         }
     }
 

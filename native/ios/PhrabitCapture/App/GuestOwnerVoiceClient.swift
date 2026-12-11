@@ -15,6 +15,8 @@ final class GuestOwnerVoiceClient {
 
     private struct Status: Decodable { let mode: String; let expiresAt: String }
     private struct Challenge: Encodable { let purpose = "capture"; let keyHash: String; let requestId: String }
+    private struct SignatureReply: Decodable { let status: String; let requestId: String }
+    enum SignatureCheckError: Error { case rejected }
     private struct Reply: Decodable {
         let requestId: String
         let mode: String
@@ -37,43 +39,40 @@ final class GuestOwnerVoiceClient {
     var ready: Bool { !attempted && (expiresAt.map { $0 > Date() } ?? false) }
 
     func checkWithoutAudio() async throws {
+        expiresAt = try await checkWindow(expectedMode: "live")
+    }
+
+    func verifySignatureWithoutRecording() async throws {
+        let expiry = try await checkWindow(expectedMode: "mock")
+        let requestId = UUID().uuidString.lowercased()
+        let sample = Data("phrabit-owner-voice-no-recording-v1".utf8)
+        let proof = try await signatureHeaders(for: sample, language: .chinese, requestId: requestId, expiresAt: expiry)
+        let response = try await request("signature", body: nil, mediaType: nil, headers: proof)
+        let reply = try JSONDecoder().decode(SignatureReply.self, from: response)
+        guard reply.status == "verified", reply.requestId == requestId else { throw CaptureClientError.invalidResponse }
+    }
+
+    private func checkWindow(expectedMode: String) async throws -> Date {
         _ = try existingKey()
         let response = try await request("status", body: nil, mediaType: nil)
         let status = try JSONDecoder().decode(Status.self, from: response)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard status.mode == "live", let expiry = formatter.date(from: status.expiresAt),
+        guard status.mode == expectedMode, let expiry = formatter.date(from: status.expiresAt),
               expiry > Date(), expiry.timeIntervalSinceNow <= 900 else { throw CaptureClientError.unavailable }
-        expiresAt = expiry
+        return expiry
     }
 
     func submit(audio: Data, durationMilliseconds: Int, language: CaptureLanguage, sessionID: UUID) async throws -> CaptureTranslation {
-        guard ready else { throw CaptureClientError.pilotAlreadyAttempted }
+        guard ready, let expiresAt else { throw CaptureClientError.pilotAlreadyAttempted }
         guard !audio.isEmpty, audio.count <= 512 * 1024, (1...15_000).contains(durationMilliseconds) else {
             throw CaptureClientError.invalidInput
         }
-        let key = try existingKey()
-        let fingerprint = try key.fingerprint()
         let identifier = sessionID.uuidString.lowercased()
         attempted = true
-        let encoded = try JSONEncoder().encode(Challenge(keyHash: fingerprint, requestId: identifier))
-        let responseData = try await request("challenge", body: encoded, mediaType: "application/json")
-        let challenge = try JSONDecoder().decode(GuestDeviceChallenge.self, from: responseData)
-        _ = try challenge.nonceData(at: Date())
-        let audioHash = SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined()
-        let message = ["phrabit-ios-guest-preview-v1", "POST", "/api/ios/guest/capture", "audio-consent-v1",
-                       challenge.challengeId, challenge.nonce, fingerprint, identifier, language.rawValue, audioHash].joined(separator: "\n")
-        let assertion = try await attestation.generateAssertion(key.identifier, clientDataHash: Data(SHA256.hash(data: Data(message.utf8))))
-        guard !assertion.isEmpty, assertion.count <= 1024, expiresAt.map({ $0 > Date() }) == true else {
-            throw CaptureClientError.unavailable
-        }
-        _ = try challenge.nonceData(at: Date())
-        try Task.checkCancellation()
-        let response = try await request("capture", body: audio, mediaType: "audio/mp4", headers: [
-            "X-Phrabit-Consent": "audio-consent-v1", "X-Phrabit-Challenge-Id": challenge.challengeId,
-            "X-Phrabit-Key-Hash": fingerprint, "X-Phrabit-Request-Id": identifier,
-            "X-Phrabit-Language": language.rawValue, "X-Phrabit-Assertion": assertion.base64EncodedString()
-        ])
+        var proof = try await signatureHeaders(for: audio, language: language, requestId: identifier, expiresAt: expiresAt)
+        proof["X-Phrabit-Consent"] = "audio-consent-v1"
+        let response = try await request("capture", body: audio, mediaType: "audio/mp4", headers: proof)
         let reply = try JSONDecoder().decode(Reply.self, from: response)
         let source = reply.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
         let target = reply.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,6 +84,24 @@ final class GuestOwnerVoiceClient {
         return CaptureTranslation(sourceText: source, targetText: target, reading: reading, language: language)
     }
 
+    private func signatureHeaders(for input: Data, language: CaptureLanguage, requestId: String, expiresAt: Date) async throws -> [String: String] {
+        let key = try existingKey()
+        let fingerprint = try key.fingerprint()
+        let encoded = try JSONEncoder().encode(Challenge(keyHash: fingerprint, requestId: requestId))
+        let responseData = try await request("challenge", body: encoded, mediaType: "application/json")
+        let challenge = try JSONDecoder().decode(GuestDeviceChallenge.self, from: responseData)
+        _ = try challenge.nonceData(at: Date())
+        let digest = SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
+        let message = ["phrabit-ios-guest-preview-v1", "POST", "/api/ios/guest/capture", "audio-consent-v1",
+                       challenge.challengeId, challenge.nonce, fingerprint, requestId, language.rawValue, digest].joined(separator: "\n")
+        let assertion = try await attestation.generateAssertion(key.identifier, clientDataHash: Data(SHA256.hash(data: Data(message.utf8))))
+        guard !assertion.isEmpty, assertion.count <= 1024, expiresAt > Date() else { throw CaptureClientError.unavailable }
+        _ = try challenge.nonceData(at: Date())
+        try Task.checkCancellation()
+        return ["X-Phrabit-Challenge-Id": challenge.challengeId, "X-Phrabit-Key-Hash": fingerprint,
+                "X-Phrabit-Request-Id": requestId, "X-Phrabit-Language": language.rawValue, "X-Phrabit-Assertion": assertion.base64EncodedString()]
+    }
+
     private func existingKey() throws -> GuestAttestKey {
         guard attestation.isSupported, let key = try store.read(), key.phase == .registered else {
             throw CaptureClientError.unavailable
@@ -93,7 +110,7 @@ final class GuestOwnerVoiceClient {
     }
 
     private func request(_ path: String, body: Data?, mediaType: String?, headers: [String: String] = [:]) async throws -> Data {
-        guard ["status", "challenge", "capture"].contains(path) else { throw CaptureClientError.invalidConfiguration }
+        guard ["status", "challenge", "capture", "signature"].contains(path) else { throw CaptureClientError.invalidConfiguration }
         var request = URLRequest(url: origin.appendingPathComponent("api/ios/guest/" + path),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: path == "capture" ? 90 : 12)
         request.httpMethod = "POST"
@@ -114,6 +131,7 @@ final class GuestOwnerVoiceClient {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse, http.url == request.url else { throw CaptureClientError.invalidResponse }
         if http.statusCode == 429 { throw CaptureClientError.limited }
+        if path == "signature" && http.statusCode == 401 { throw SignatureCheckError.rejected }
         if [401, 403, 404, 409, 410, 503].contains(http.statusCode) { throw CaptureClientError.unavailable }
         guard http.statusCode == 200, http.mimeType == "application/json", http.expectedContentLength <= 16_384 else {
             throw CaptureClientError.invalidResponse
