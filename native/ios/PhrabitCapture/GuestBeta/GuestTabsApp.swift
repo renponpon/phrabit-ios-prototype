@@ -12,6 +12,11 @@ struct GuestTabsApp: App {
             Group {
                 if let web = tabs.web {
                     GuestTabsView(web: web)
+                        #if PHRABIT_GUEST_OWNER_VOICE
+                        .sheet(isPresented: $tabs.showTicket) {
+                            OwnerTrialSheet(tabs: tabs)
+                        }
+                        #endif
                         .alert("音声を使って翻訳しますか？", isPresented: $tabs.askConsent) {
                             Button("キャンセル", role: .cancel) { tabs.cancel() }
                             Button("同意して録音") { tabs.accept() }
@@ -42,6 +47,44 @@ struct GuestTabsApp: App {
     }
 }
 
+#if PHRABIT_GUEST_OWNER_VOICE
+private struct OwnerTrialSheet: View {
+    @ObservedObject var tabs: GuestTabsController
+    @State private var ticket = ""
+    @State private var checking = false
+    @State private var notice = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("本人用・音声翻訳は1回だけ") {
+                    Text("画面確認コードとは別の音声試験コードです。確認だけでは録音しません。")
+                    if !tabs.trialReady {
+                        SecureField("音声試験コード", text: $ticket)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button(checking ? "確認中…" : "試験枠を確認（録音なし）") {
+                            checking = true
+                            let value = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
+                            ticket = ""
+                            Task {
+                                let ready = await tabs.prepareTrial(value)
+                                notice = ready ? "準備できました。閉じてからロック画面のPhrabitを押してください。" : "試験枠を確認できません。録音・送信はしていません。"
+                                checking = false
+                            }
+                        }.disabled(checking || ticket.isEmpty)
+                    }
+                    if !notice.isEmpty { Text(notice) }
+                }
+            }
+            .navigationTitle("音声試験の準備")
+            .toolbar { Button("閉じる") { tabs.showTicket = false }.disabled(checking) }
+            .interactiveDismissDisabled(checking)
+        }
+    }
+}
+#endif
+
 private struct GuestTabsView: UIViewRepresentable {
     let web: WKWebView
     func makeUIView(context: Context) -> WKWebView { web }
@@ -65,6 +108,25 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private var task: Task<Void, Never>?
     private var pageID = UUID()
     private var loggingIn = false
+    #if PHRABIT_GUEST_OWNER_VOICE
+    @Published var showTicket = false
+    private var trial: GuestOwnerVoiceClient?
+    var trialReady: Bool { trial?.ready == true }
+
+    func prepareTrial(_ ticket: String) async -> Bool {
+        guard active, showTicket, let config, operation == nil else { return false }
+        let page = pageID
+        do {
+            let candidate = try GuestOwnerVoiceClient(origin: config.api.absoluteString, ticket: ticket)
+            try await candidate.checkWithoutAudio()
+            guard active, showTicket, page == pageID, onTranslationTab, candidate.ready else { return false }
+            trial = candidate
+            return true
+        } catch {
+            return false
+        }
+    }
+    #endif
     private let consentKey = "phrabit.tabs.audio-consent-v1"
     private var consent: Bool {
         guard let config else { return false }
@@ -203,6 +265,10 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             return
         }
         if data["action"] == "revoke" {
+            #if PHRABIT_GUEST_OWNER_VOICE
+            trial = nil
+            showTicket = false
+            #endif
             UserDefaults.standard.removeObject(forKey: consentKey)
             pendingUntil = 0
             cancel()
@@ -245,6 +311,14 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private func begin() {
         pendingUntil = 0
         guard active, context != nil, operation == nil, !loggingIn, onTranslationTab else { return }
+        #if PHRABIT_GUEST_OWNER_VOICE
+        guard !showTicket else { return }
+        guard trialReady else {
+            trial = nil
+            showTicket = true
+            return
+        }
+        #endif
         operation = UUID()
         emit("preparing")
         if consent { start() } else { askConsent = true }
@@ -290,6 +364,25 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         let duration = recorder.completedDurationMilliseconds
         emit("sending")
         task = Task {
+            #if PHRABIT_GUEST_OWNER_VOICE
+            guard operation == identifier, consent, onTranslationTab, !Task.isCancelled else { return }
+            guard let client = trial, client.ready else {
+                cancel("試験枠が終了しました。音声は送信していません。")
+                return
+            }
+            trial = nil
+            do {
+                let result = try await client.submit(audio: data, durationMilliseconds: duration,
+                                                     language: target == .chinese ? .chinese : .english, sessionID: identifier)
+                guard operation == identifier, consent, onTranslationTab else { return }
+                emit("result", ["source": result.sourceText, "text": result.targetText,
+                                "language": target.rawValue, "reading": result.reading ?? ""])
+                operation = nil
+                task = nil
+            } catch {
+                if operation == identifier { cancel("音声翻訳を完了できませんでした。再送せず試験枠を確認してください。") }
+            }
+            #else
             let client = GuestBetaTranslation(provider: AppleGuestAttest(),
                                               store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
                                               consent: { [weak self] in
@@ -310,6 +403,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 default: cancel("音声翻訳を完了できませんでした。")
                 }
             }
+            #endif
         }
     }
 

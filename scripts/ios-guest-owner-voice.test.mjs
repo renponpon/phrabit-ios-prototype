@@ -7,6 +7,36 @@ const read = file => readFileSync(new URL("../native/ios/PhrabitCapture/" + file
 const origin = "https://phrabit-ios-enrollment-preview-123456789-renponpons-projects.vercel.app";
 const deviceEnvironment = 'com.apple.developer.devicecheck.appattest-environment';
 
+test("owner tabs keep the existing identity, separate voice route, sign-in callback and private trial", () => {
+  const spec = guestOwnerVoiceUnsignedSpec(true);
+  const app = spec.targets.PhrabitCapture;
+  const properties = app.info.properties;
+  assert.deepEqual(spec.include, ["guest-tabs.yml"]);
+  assert.equal(properties.PhrabitGuestAPIOrigin, origin);
+  assert.notEqual(properties.PhrabitTabsOrigin, origin);
+  assert.equal(properties.PhrabitTabsAuthOrigin, "https://auth-fixture.invalid");
+  assert.ok(!("CFBundleURLTypes:REPLACE" in properties));
+  assert.ok(app.sources.includes("App/GuestOwnerVoiceClient.swift"));
+  assert.ok(app.sources.includes("App/PrivacyInfo.xcprivacy"));
+  assert.match(app.settings.configs.Release.SWIFT_ACTIVE_COMPILATION_CONDITIONS, /PHRABIT_GUEST_OWNER_VOICE/);
+  assert.doesNotMatch(JSON.stringify(spec.targets.PhrabitCaptureControl), /https:|PhrabitTabsOrigin/);
+  const source = read("GuestBeta/GuestTabsApp.swift");
+  assert.match(source, /guard trialReady else[\s\S]+showTicket = true[\s\S]+return[\s\S]+emit\("preparing"\)/);
+  assert.match(source, /try await candidate.checkWithoutAudio\(\)/);
+  assert.match(source, /trial = nil\s+do \{\s+let result = try await client.submit\(audio:/);
+  assert.doesNotMatch(source, /UserDefaults.*ticket|postMessage.*ticket|print\(/i);
+});
+
+test("owner tabs require independent Preview hosts and the approved auth project", () => {
+  const values = { IOS_OFFLINE_INTERNAL_VARIANT: "guest-owner-voice", IOS_GUEST_NO_AUTO_DISTRIBUTION: "true",
+    IOS_GUEST_OWNER_VOICE_ORIGIN: origin, IOS_OWNER_TABS_ORIGIN: origin.replace("123456789", "987654321") };
+  assert.throws(() => offlineInternalVariant(values), /isolated auth project/);
+  assert.throws(() => offlineInternalVariant({ ...values, IOS_OWNER_TABS_REF: "abcdefghijklmnopqrst" }), /isolated auth project/);
+  assert.throws(() => offlineInternalVariant({ ...values, IOS_OWNER_TABS_ORIGIN: origin }));
+  assert.throws(() => offlineInternalVariant({ ...values, IOS_OWNER_TABS_ORIGIN: "https://phrabit.com" }));
+  assert.throws(() => offlineInternalVariant({ ...values, IOS_OFFLINE_INTERNAL_VARIANT: "guest-home" }));
+});
+
 test("the owner-only build uses the existing identities and puts the proof and private Preview configuration only in the app", () => {
   const { targets } = guestOwnerVoiceUnsignedSpec();
   const app = targets.PhrabitCapture;

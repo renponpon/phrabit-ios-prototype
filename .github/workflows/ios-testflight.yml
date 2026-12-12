@@ -71,6 +71,11 @@ on:
           - guest-audio-probe
           - guest-first-enrollment
           - guest-owner-voice
+      owner_tabs_preview_origin:
+        description: 本人の3タブ検証版だけの専用Web Preview（コードを含まないオリジン）
+        type: string
+        required: false
+        default: ''
       owner_voice_preview_origin:
         description: 本人限定・ゲスト音声の専用Previewオリジン（検証コードや秘密値は入れない）
         type: string
@@ -155,6 +160,8 @@ jobs:
           IOS_FIRST_ENROLLMENT_ORIGIN: ${{ inputs.enrollment_preview_origin }}
           IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           IOS_GUEST_OWNER_VOICE_ORIGIN: ${{ inputs.owner_voice_preview_origin }}
+          IOS_OWNER_TABS_ORIGIN: ${{ inputs.owner_tabs_preview_origin }}
+          IOS_OWNER_TABS_REF: ${{ inputs.offline_internal_variant == 'guest-owner-voice' && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           IOS_PREVIEW_PROJECT_REF: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           IOS_PREVIEW_PUBLISHABLE_KEY: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PUBLISHABLE_KEY || '' }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -190,6 +197,8 @@ jobs:
           IOS_FIRST_ENROLLMENT_ORIGIN: ${{ inputs.enrollment_preview_origin }}
           IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           IOS_GUEST_OWNER_VOICE_ORIGIN: ${{ inputs.owner_voice_preview_origin }}
+          IOS_OWNER_TABS_ORIGIN: ${{ inputs.owner_tabs_preview_origin }}
+          IOS_OWNER_TABS_REF: ${{ inputs.offline_internal_variant == 'guest-owner-voice' && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
