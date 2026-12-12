@@ -136,7 +136,8 @@ struct GuestCaptureHomeView: View {
         _model = StateObject(wrappedValue: CaptureViewModel(
             processor: processor,
             recordingAllowed: { consent.allowed && Self.currentPermission == .allowed },
-            recordingDuration: GuestCaptureFixture.maximumRecordingDuration
+            recordingDuration: GuestCaptureFixture.maximumRecordingDuration,
+            sharesLastResult: true
         ))
     }
 
@@ -189,6 +190,7 @@ struct GuestCaptureHomeView: View {
             switch next {
             case .active:
                 permission = Self.currentPermission
+                model.resumeGuestHome(consented: consent.allowed)
                 if step == .microphone && permission == .allowed && consent.allowed && !requesting { nextAfterPermission() }
                 handleLockScreen()
             case .background:
@@ -249,7 +251,7 @@ struct GuestCaptureHomeView: View {
             #endif
             if consent.allowed {
                 Button("録音の同意を取り消す", role: .destructive) {
-                    model.cancel()
+                    model.clearSession()
                     consent.setAllowed(false)
                     #if PHRABIT_GUEST_OWNER_VOICE
                     clearOwnerWindow()
@@ -459,6 +461,7 @@ struct GuestCaptureHomeView: View {
     }
 
     private func clearOwnerWindow() {
+        model.clearSession()
         ownerTicket = ""
         ownerAgreed = false
         ownerStatus = ""
@@ -478,6 +481,7 @@ struct GuestCaptureHomeView: View {
                 let client = try GuestOwnerVoiceClient(origin: origin, ticket: ticket)
                 try await client.checkWithoutAudio()
                 guard ownerAgreed else { return }
+                model.clearSession()
                 processor.useOwnerWindow(client)
                 ownerStatus = "実音声の本人用枠を確認しました（音声未送信）。"
             } catch {

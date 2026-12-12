@@ -36,6 +36,18 @@ jobs:
         run: node scripts/check-ios-prototype.mjs
       - name: Test the device flow with simulated keys and transport
         run: swift test --scratch-path "$RUNNER_TEMP/phrabit-guest-device-check-swift"
+      - name: Check guest translation with synthetic bytes and no network
+        working-directory: native/ios/PhrabitCapture
+        run: |
+          set -euo pipefail
+          executable="$RUNNER_TEMP/phrabit-guest-beta"
+          xcrun swiftc -parse-as-library \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift \
+            GuestBeta/GuestBetaTranslation.swift \
+            GuestBeta/GuestTabsConfiguration.swift \
+            ../../../scripts/test-ios-guest-beta.swift -o "$executable"
+          "$executable"
       - name: Test the browser probe progress without signing or network
         working-directory: native/ios/PhrabitCapture
         run: |
@@ -186,3 +198,11 @@ jobs:
           for key in PhrabitGuestOwnerVoiceOrigin NSMicrophoneUsageDescription; do
             if plutil -extract "$key" json -o /dev/null "$control/Info.plist" 2>/dev/null; then exit 1; fi
           done
+      - name: Compile shared translation tabs and control without signing or service configuration
+        if: ${{ inputs.compile_owner_voice }}
+        working-directory: native/ios/PhrabitCapture
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec guest-tabs.yml
+          xcodebuild -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/phrabit-guest-tabs" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

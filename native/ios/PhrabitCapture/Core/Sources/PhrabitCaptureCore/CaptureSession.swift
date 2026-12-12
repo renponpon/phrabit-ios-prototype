@@ -42,7 +42,30 @@ public struct CaptureSession: Sendable {
     public private(set) var operationID: UUID?
     public private(set) var language: CaptureLanguage = .chinese
 
-    public init() {}
+    private let sharesLastResult: Bool
+    private var previousResult: CaptureTranslation?
+
+    public init(sharesLastResult: Bool = false) {
+        self.sharesLastResult = sharesLastResult
+    }
+
+    public mutating func hideCompletedResult() {
+        guard sharesLastResult, case .result(let result) = state else { return }
+        previousResult = result
+        state = .idle
+    }
+
+    public mutating func resumeHome(language: CaptureLanguage) {
+        guard state == .idle, let result = previousResult else { return }
+        previousResult = nil
+        if result.language == language { state = .result(result) }
+    }
+
+    public mutating func clear() {
+        operationID = nil
+        previousResult = nil
+        state = .idle
+    }
 
     public var isBusy: Bool {
         switch state {
@@ -53,6 +76,8 @@ public struct CaptureSession: Sendable {
 
     public mutating func begin(language: CaptureLanguage) -> UUID? {
         guard !isBusy else { return nil }
+        hideCompletedResult()
+        if previousResult?.language != language { previousResult = nil }
         let identifier = UUID()
         operationID = identifier
         self.language = language
@@ -62,6 +87,8 @@ public struct CaptureSession: Sendable {
 
     public mutating func beginTypedTranslation(language: CaptureLanguage) -> UUID? {
         guard !isBusy else { return nil }
+        hideCompletedResult()
+        if previousResult?.language != language { previousResult = nil }
         let identifier = UUID()
         operationID = identifier
         self.language = language
@@ -102,6 +129,7 @@ public struct CaptureSession: Sendable {
 
     public mutating func complete(_ translation: CaptureTranslation, for identifier: UUID) {
         guard operationID == identifier, state == .translating, translation.language == language else { return }
+        previousResult = nil
         state = .result(translation)
         operationID = nil
     }
@@ -115,6 +143,7 @@ public struct CaptureSession: Sendable {
     public mutating func cancel() {
         operationID = nil
         state = .idle
+        resumeHome(language: language)
     }
 }
 

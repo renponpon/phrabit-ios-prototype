@@ -2,6 +2,58 @@ import XCTest
 @testable import PhrabitCaptureCore
 
 final class CaptureSessionTests: XCTestCase {
+    private func completedGuest() throws -> CaptureSession {
+        var session = CaptureSession(sharesLastResult: true)
+        let identifier = try XCTUnwrap(session.begin(language: .chinese))
+        session.recordingBegan(for: identifier)
+        XCTAssertEqual(session.beginRecognition(), identifier)
+        XCTAssertTrue(session.recognitionCompleted(for: identifier))
+        session.complete(MockTranslator.sample(for: .chinese), for: identifier)
+        return session
+    }
+
+    func testLockResultResumesOnHomeWithoutStartingAnotherOperation() throws {
+        var session = try completedGuest()
+        session.hideCompletedResult()
+        XCTAssertEqual(session.state, .idle)
+        session.resumeHome(language: .chinese)
+        XCTAssertEqual(session.state, .result(MockTranslator.sample(for: .chinese)))
+        XCTAssertNil(session.operationID)
+        session.cancel()
+        session.resumeHome(language: .chinese)
+        XCTAssertEqual(session.state, .idle)
+    }
+
+    func testSecondLaunchCannotInterruptOrOverwriteAfterCancellation() throws {
+        var session = try completedGuest()
+        let attempt = try XCTUnwrap(session.begin(language: .chinese))
+        session.recordingBegan(for: attempt)
+        session.resumeHome(language: .chinese)
+        XCTAssertNil(session.begin(language: .english))
+        XCTAssertEqual(session.state, .recording)
+        session.cancel()
+        session.fail("late", for: attempt)
+        XCTAssertEqual(session.state, .result(MockTranslator.sample(for: .chinese)))
+    }
+
+    func testErrorDismissalRestoresPreviousButClearAndLanguageChangeForgetIt() throws {
+        var session = try completedGuest()
+        let attempt = try XCTUnwrap(session.begin(language: .chinese))
+        session.fail("offline", for: attempt)
+        XCTAssertEqual(session.state, .failed("offline"))
+        session.cancel()
+        XCTAssertEqual(session.state, .result(MockTranslator.sample(for: .chinese)))
+        session.hideCompletedResult()
+        session.clear()
+        session.resumeHome(language: .chinese)
+        XCTAssertEqual(session.state, .idle)
+        session = try completedGuest()
+        session.hideCompletedResult()
+        session.resumeHome(language: .english)
+        session.resumeHome(language: .chinese)
+        XCTAssertEqual(session.state, .idle)
+    }
+
     func testRecordingToTranslationToResult() throws {
         var session = CaptureSession()
         let identifier = try XCTUnwrap(session.begin(language: .chinese))

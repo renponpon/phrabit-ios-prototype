@@ -128,11 +128,35 @@ final class GuestDeviceCheckFlow {
     func prepare() async throws -> String {
         try begin()
         defer { busy = false }
-        if let saved = try keyStore.read() { return try saved.fingerprint() }
+        return try await allocateIfMissing().fingerprint()
+    }
+
+    func registeredKeyForTranslation(consent: () -> Bool) async throws -> GuestAttestKey {
+        try begin()
+        defer { busy = false }
+        guard consent() else { throw CancellationError() }
+        let key = try await allocateIfMissing()
+        try Task.checkCancellation()
+        guard consent() else { throw CancellationError() }
+        switch key.phase {
+        case .registered:
+            return key
+        case .awaitingConfirmation:
+            throw GuestDeviceCheckError.confirmationRequired
+        case .allocated:
+            return try await registerAllocated(key, consent: consent)
+        }
+    }
+
+    private func allocateIfMissing() async throws -> GuestAttestKey {
+        if let saved = try keyStore.read() {
+            _ = try saved.fingerprint()
+            return saved
+        }
         let allocated = GuestAttestKey(identifier: try await provider.generateKey(), phase: .allocated)
-        let keyHash = try allocated.fingerprint()
+        _ = try allocated.fingerprint()
         try keyStore.insert(allocated)
-        return keyHash
+        return allocated
     }
 
     func prepareRegistrationRetry() async throws -> String {
@@ -158,10 +182,15 @@ final class GuestDeviceCheckFlow {
         defer { busy = false }
         guard let allocated = try keyStore.read() else { throw GuestDeviceCheckError.unsupportedKeyState }
         guard allocated.phase == .allocated else { throw GuestDeviceCheckError.confirmationRequired }
+        _ = try await registerAllocated(allocated, consent: { true })
+    }
+
+    private func registerAllocated(_ allocated: GuestAttestKey, consent: () -> Bool) async throws -> GuestAttestKey {
         let keyHash = try allocated.fingerprint()
         let challenge = try await api.challenge(.register, keyHash: keyHash)
         let clientDataHash = try challenge.clientDataHash(for: .register, keyHash: keyHash, at: now())
         try Task.checkCancellation()
+        guard consent() else { throw CancellationError() }
         var pending = allocated
         pending.phase = .awaitingConfirmation
         try keyStore.replace(allocated, with: pending)
@@ -169,10 +198,14 @@ final class GuestDeviceCheckFlow {
         guard !proof.isEmpty, proof.count <= 24 * 1024 else { throw GuestDeviceCheckError.invalidProof }
         _ = try challenge.nonceData(at: now())
         try Task.checkCancellation()
+        guard consent() else { throw CancellationError() }
         try await api.register(GuestDeviceProof(challengeId: challenge.challengeId, keyHash: keyHash, proof: proof.base64EncodedString()))
         var registered = pending
         registered.phase = .registered
         try keyStore.replace(pending, with: registered)
+        try Task.checkCancellation()
+        guard consent() else { throw CancellationError() }
+        return registered
     }
 
     func confirm() async throws {

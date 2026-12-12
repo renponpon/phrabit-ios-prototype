@@ -1,0 +1,90 @@
+name: PhrabitCapture
+options:
+  minimumXcodeGenVersion: 2.44.0
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: ja
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  PhrabitCaptureCore:
+    path: Core
+targets:
+  PhrabitCapture:
+    type: application
+    platform: iOS
+    sources:
+      - GuestBeta
+      - App/Assets.xcassets
+      - App/AudioRecorder.swift
+      - App/CaptureM4AEncoder.swift
+      - App/CaptureBrowserLogin.swift
+      - GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift
+      - GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift
+      - GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift
+      - Shared
+      - path: ../../../public/icons/icon-512.png
+        buildPhase: resources
+    dependencies:
+      - package: PhrabitCaptureCore
+      - target: PhrabitCaptureControl
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    entitlements:
+      path: Generated/GuestTabs.entitlements
+      properties:
+        com.apple.developer.devicecheck.appattest-environment: production
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit
+        PhrabitTabsOrigin: $(PHRABIT_TABS_ORIGIN)
+        PhrabitGuestAPIOrigin: $(PHRABIT_GUEST_API_ORIGIN)
+        PhrabitTabsAuthOrigin: $(PHRABIT_TABS_AUTH_ORIGIN)
+        LSRequiresIPhoneOS: true
+        CFBundleURLTypes:
+          - CFBundleURLName: Phrabit authentication
+            CFBundleURLSchemes:
+              - com.phrabit.app
+        NSMicrophoneUsageDescription: 翻訳したい一言を録音します。「停止して翻訳」を押したときだけ、翻訳のために音声を送信します。
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  PhrabitCaptureControl:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Control
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.app.control
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        APPLICATION_EXTENSION_API_ONLY: true
+        SKIP_INSTALL: true
+    info:
+      path: Generated/Control-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+schemes:
+  PhrabitCapture:
+    build:
+      targets:
+        PhrabitCapture: all
+    run:
+      config: Debug

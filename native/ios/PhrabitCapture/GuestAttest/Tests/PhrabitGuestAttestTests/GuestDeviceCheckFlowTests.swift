@@ -9,6 +9,46 @@ final class GuestDeviceCheckFlowTests: XCTestCase {
     private let fingerprint = String(repeating: "cd", count: 32)
 
     @MainActor
+    func testGuestEntriesShareOneEnrollmentAndDoNotRegisterWithoutConsent() async throws {
+        let provider = TestProvider()
+        let store = TestKeyStore()
+        let api = TestEndpoint(first: challenge(offset: 45), second: challenge(offset: 60, isConfirmation: true))
+        let wire = GuestCheckJSONAPI(exchange: api.send)
+        let home = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: wire, now: { self.now })
+        do {
+            _ = try await home.registeredKeyForTranslation { false }
+            XCTFail("No consent")
+        } catch is CancellationError {}
+        XCTAssertTrue(api.requests.isEmpty)
+        XCTAssertEqual(provider.created, 0)
+        let enrolled = try await home.registeredKeyForTranslation { true }
+        XCTAssertEqual(enrolled.phase, .registered)
+        let reopened = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: wire, now: { self.now })
+        let resumed = try await reopened.registeredKeyForTranslation { true }
+        XCTAssertEqual(resumed, enrolled)
+        XCTAssertEqual(provider.created, 1)
+        XCTAssertEqual(api.requests.map(\.route), [.challenge, .register])
+    }
+
+    @MainActor
+    func testPendingKeyNeverSilentlyReplacedByGuestEntry() async throws {
+        let provider = TestProvider()
+        let store = TestKeyStore()
+        store.key = GuestAttestKey(identifier: provider.identifier, phase: .awaitingConfirmation)
+        let api = TestEndpoint(first: challenge(offset: 45), second: challenge(offset: 60, isConfirmation: true))
+        let flow = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: GuestCheckJSONAPI(exchange: api.send))
+        do {
+            _ = try await flow.registeredKeyForTranslation { true }
+            XCTFail("Do not overwrite pending keys")
+        } catch {
+            XCTAssertEqual(error as? GuestDeviceCheckError, .confirmationRequired)
+        }
+        XCTAssertTrue(api.requests.isEmpty)
+        XCTAssertEqual(provider.created, 0)
+        XCTAssertEqual(store.key?.phase, .awaitingConfirmation)
+    }
+
+    @MainActor
     func testRegistrationAndReopenedAppUseOneKeyWithTwoDifferentHashes() async throws {
         let provider = TestProvider()
         let store = TestKeyStore()

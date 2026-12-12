@@ -5,13 +5,13 @@ import UIKit
 
 @MainActor
 final class CaptureViewModel: ObservableObject {
-    @Published private(set) var session = CaptureSession()
+    @Published private(set) var session: CaptureSession
     @Published private(set) var recordingStartedAt: Date?
     @Published private(set) var setupComplete: Bool
     @Published var language: CaptureLanguage {
         didSet {
             UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
-            if oldValue != language { cancel() }
+            if oldValue != language { clearSession() }
         }
     }
 
@@ -40,7 +40,9 @@ final class CaptureViewModel: ObservableObject {
     }
 
     init(processor: (any CaptureProcessing)? = nil, recordingAllowed: @escaping () -> Bool = { true },
-         authenticationRequired: @escaping () -> Void = {}, recordingDuration: TimeInterval? = nil) {
+         authenticationRequired: @escaping () -> Void = {}, recordingDuration: TimeInterval? = nil,
+         sharesLastResult: Bool = false) {
+        session = CaptureSession(sharesLastResult: sharesLastResult)
         self.processor = processor ?? MockCaptureProcessor()
         self.recordingAllowed = recordingAllowed
         self.authenticationRequired = authenticationRequired
@@ -297,9 +299,24 @@ final class CaptureViewModel: ObservableObject {
         }
     }
 
+    func clearSession() {
+        cancel()
+        session.clear()
+    }
+
+    func resumeGuestHome(consented: Bool) {
+        guard consented else { clearSession(); return }
+        session.resumeHome(language: language)
+    }
+
     func stopForBackground() {
         recognizedText = nil
-        guard session.isBusy else { session.cancel(); return }
+        guard session.isBusy else {
+            if case .failed = session.state { session.cancel() }
+            session.hideCompletedResult()
+            if session.state != .idle { session.clear() }
+            return
+        }
         recordingFailed(uploadMayHaveStarted
             ? "中止しました。送信済みの処理には料金が発生する場合があります。"
             : "画面を閉じたため中止しました。音声は送信していません。")

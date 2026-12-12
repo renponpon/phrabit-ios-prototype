@@ -1,0 +1,101 @@
+import Foundation
+
+@main
+@MainActor
+struct GuestBetaTest {
+    static func checkTabs() {
+        precondition(GuestTabsConfiguration(settings: [:]) == nil)
+        let settings = [
+            "PhrabitTabsOrigin": "https://tabs-fixture.vercel.app",
+            "PhrabitGuestAPIOrigin": "https://voice-fixture.vercel.app",
+            "PhrabitTabsAuthOrigin": "https://auth-fixture.supabase.co"
+        ]
+        guard let config = GuestTabsConfiguration(settings: settings) else { fatalError("fixture") }
+        precondition(config.permits(config.web.appendingPathComponent("library")))
+        precondition(!config.permits(config.api))
+        precondition(!config.permits(URL(string: "https://tabs-fixture.vercel.app.other.invalid")))
+        precondition(!config.permits(URL(string: "http://tabs-fixture.vercel.app")))
+        let login = "https://auth-fixture.supabase.co/auth/v1/authorize?provider=google&redirect_to=com.phrabit.app%3A%2F%2Fauth%2Fcallback&prompt=select_account&code_challenge_method=s256&code_challenge="
+            + String(repeating: "a", count: 43) + "&skip_http_redirect=true"
+        guard let url = config.loginURL(login) else { fatalError("PKCE") }
+        precondition(!url.absoluteString.contains("skip_http_redirect"))
+        precondition(config.loginURL(login + "&redirect_to=other") == nil)
+        precondition(config.loginURL(login.replacingOccurrences(of: "s256", with: "plain")) == nil)
+        precondition(config.loginURL(login.replacingOccurrences(of: "auth-fixture", with: "other")) == nil)
+    }
+
+    static func main() async throws {
+        checkTabs()
+        let store = MemoryKey()
+        let provider = SyntheticAttest()
+        let nonce = String(repeating: "ab", count: 32)
+        let fingerprint = String(repeating: "cd", count: 32)
+        let now = Date(timeIntervalSince1970: 1_799_999_900)
+        let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(60))
+        let audio = Data([1, 2, 3])
+        var allowed = true
+        var uploads = 0
+        var registrations = 0
+        var revoke = false
+        let client = GuestBetaTranslation(provider: provider, store: store, now: { now }, consent: { allowed }) { path, headers, body in
+            precondition(headers["X-Phrabit-Voice-Ticket"] == nil)
+            switch path {
+            case "/api/ios/guest/challenge":
+                let payload = try JSONDecoder().decode([String: String].self, from: body)
+                precondition(payload["keyHash"] == fingerprint)
+                if revoke { allowed = false }
+                let identifier = UUID().uuidString.lowercased()
+                return .init(status: 200, body: Data("""
+                    {"challengeId":"\(identifier)","nonce":"\(nonce)","expiresAt":"\(expires)"}
+                    """.utf8))
+            case "/api/ios/guest/register":
+                registrations += 1
+                return .init(status: 201, body: Data(#"{"status":"registered"}"#.utf8))
+            case "/api/ios/guest/capture":
+                uploads += 1
+                precondition(body == audio && headers["X-Phrabit-Consent"] == "audio-consent-v1")
+                precondition(headers["X-Phrabit-Key-Hash"] == fingerprint)
+                let identifier = headers["X-Phrabit-Request-Id"]!
+                return .init(status: 200, body: Data("""
+                    {"requestId":"\(identifier)","mode":"live","sourceText":"駅","targetLanguage":"zh","targetText":"车站",
+                     "readingType":"pinyin","reading":"chēzhàn","consumed":true,"remaining":2,"resetAt":"2027-01-01T00:00:00.000Z"}
+                    """.utf8))
+            default: throw GuestDeviceCheckError.unexpectedResponse
+            }
+        }
+        let result = try await client.submitStoppedRecording(audio, milliseconds: 14800, target: .chinese, sessionID: UUID())
+        precondition(result.reading == "chēzhàn" && result.remaining == 2)
+        revoke = true
+        do {
+            _ = try await client.submitStoppedRecording(audio, milliseconds: 3000, target: .english, sessionID: UUID())
+            fatalError("Must not upload after withdrawal")
+        } catch is CancellationError {}
+        precondition(uploads == 1 && registrations == 1 && provider.created == 1)
+    }
+}
+
+@MainActor
+private final class MemoryKey: GuestAttestKeyStore {
+    private var key: GuestAttestKey?
+    func read() throws -> GuestAttestKey? { key }
+    func insert(_ new: GuestAttestKey) throws {
+        precondition(key == nil)
+        key = new
+    }
+    func replace(_ old: GuestAttestKey, with new: GuestAttestKey) throws {
+        precondition(key == old && old.permitsUpdate(to: new))
+        key = new
+    }
+}
+
+@MainActor
+private final class SyntheticAttest: GuestAttestProvider {
+    let isSupported = true
+    var created = 0
+    func generateKey() async throws -> String {
+        created += 1
+        return Data(repeating: 0xcd, count: 32).base64EncodedString()
+    }
+    func attestKey(_ identifier: String, clientDataHash: Data) async throws -> Data { Data([1]) }
+    func generateAssertion(_ identifier: String, clientDataHash: Data) async throws -> Data { Data([2]) }
+}
