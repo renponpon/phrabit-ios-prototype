@@ -254,13 +254,33 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             let page = pageID
             Task {
                 defer { loggingIn = false }
+                let callback: URL
                 do {
-                    let callback = try await browser.open(url)
-                    guard page == pageID, config.permits(web?.url) else { throw CancellationError() }
-                    replyHandler(try CaptureAuthConfiguration.authorizationCode(from: callback), nil)
+                    callback = try await browser.open(url)
+                } catch is CancellationError {
+                    replyHandler(["failure": "cancelled"], nil)
+                    return
                 } catch {
-                    replyHandler(nil, "cancelled")
+                    replyHandler(["failure": "browser"], nil)
+                    return
                 }
+                let deadline = ProcessInfo.processInfo.systemUptime + 5
+                while !active && page == pageID && !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                guard !Task.isCancelled, page == pageID, config.permits(web?.url) else {
+                    replyHandler(["failure": "page"], nil)
+                    return
+                }
+                guard active else {
+                    replyHandler(["failure": "resume"], nil)
+                    return
+                }
+                guard let code = try? CaptureAuthConfiguration.authorizationCode(from: callback) else {
+                    replyHandler(["failure": "callback"], nil)
+                    return
+                }
+                replyHandler(code, nil)
             }
             return
         }
