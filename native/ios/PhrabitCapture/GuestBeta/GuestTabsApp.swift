@@ -276,11 +276,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                     replyHandler(["failure": "resume"], nil)
                     return
                 }
-                guard let code = try? CaptureAuthConfiguration.authorizationCode(from: callback) else {
-                    replyHandler(["failure": "callback"], nil)
-                    return
+                switch CaptureAuthConfiguration.checkCallback(callback) {
+                case .success(let code):
+                    replyHandler(code, nil)
+                case .failure(let reason):
+                    replyHandler(["failure": reason.rawValue], nil)
                 }
-                replyHandler(code, nil)
             }
             return
         }

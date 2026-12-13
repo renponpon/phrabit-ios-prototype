@@ -25,12 +25,32 @@ public struct CaptureAuthConfiguration: Sendable {
         self.publishableKey = publishableKey
     }
 
+    public enum CallbackFailure: String, Error {
+        case callbackOrigin, callbackFragment, callbackProvider, callbackQuery, callbackCode
+    }
+
+    public static func checkCallback(_ url: URL) -> Result<String, CallbackFailure> {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == callbackURL.scheme,
+              parts.percentEncodedHost?.lowercased() == callbackURL.host,
+              parts.percentEncodedPath == callbackURL.path,
+              parts.user == nil, parts.password == nil, parts.port == nil else {
+            return .failure(.callbackOrigin)
+        }
+        guard (parts.percentEncodedFragment ?? "").isEmpty else { return .failure(.callbackFragment) }
+        let items = parts.queryItems ?? []
+        if items.contains(where: { $0.name == "error" || $0.name == "error_code" }) {
+            return .failure(.callbackProvider)
+        }
+        guard items.count == 1, items[0].name == "code" else { return .failure(.callbackQuery) }
+        guard let code = items[0].value, !code.isEmpty, code.count <= 2048,
+              !code.contains(where: { $0.isWhitespace }),
+              code.rangeOfCharacter(from: .controlCharacters) == nil else { return .failure(.callbackCode) }
+        return .success(code)
+    }
+
     public static func authorizationCode(from url: URL) throws -> String {
-        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == callbackURL.scheme,
-              parts.host == callbackURL.host, parts.path == callbackURL.path, parts.user == nil, parts.password == nil,
-              parts.port == nil, parts.fragment == nil, let items = parts.queryItems, items.count == 1,
-              items[0].name == "code", let code = items[0].value, !code.isEmpty, code.count <= 2048,
-              !code.contains(where: { $0.isWhitespace }) else { throw CaptureAccessError.callback }
+        guard case .success(let code) = checkCallback(url) else { throw CaptureAccessError.callback }
         return code
     }
 }

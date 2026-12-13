@@ -211,6 +211,35 @@ final class CaptureAccessTests: XCTestCase {
         XCTAssertEqual(access.userID, backend.identifier)
     }
 
+    func testCallbackAcceptsEmptyFragmentWithoutChangingCode() throws {
+        for value in ["com.phrabit.app://auth/callback?code=single-use#", "COM.PHRABIT.APP://AUTH/callback?code=single-use"] {
+            XCTAssertEqual(try CaptureAuthConfiguration.authorizationCode(from: URL(string: value)!), "single-use")
+        }
+    }
+
+    func testCallbackFailuresRevealOnlyTheStage() throws {
+        let base = CaptureAuthConfiguration.callbackURL.absoluteString
+        let cases: [(String, CaptureAuthConfiguration.CallbackFailure)] = [
+            ("com.phrabit.app://auth:443/callback?code=one", .callbackOrigin),
+            ("com.phrabit.app://user@auth/callback?code=one", .callbackOrigin),
+            ("com.phrabit.app://auth/callback/?code=one", .callbackOrigin),
+            (base + "?code=one#access_token=token", .callbackFragment),
+            (base + "?code=one#%20", .callbackFragment),
+            (base + "?code=one&error=access_denied", .callbackProvider),
+            (base + "?code=one&code=two#", .callbackQuery),
+            (base + "?code=one&state=extra", .callbackQuery),
+            (base + "?code=#", .callbackCode),
+            (base + "?code=a%00b", .callbackCode),
+            (base + "?code=a%20b", .callbackCode),
+            (base + "?code=" + String(repeating: "a", count: 2049), .callbackCode),
+        ]
+        for (value, expected) in cases {
+            let url = try XCTUnwrap(URL(string: value))
+            XCTAssertEqual(CaptureAuthConfiguration.checkCallback(url), .failure(expected))
+            XCTAssertThrowsError(try CaptureAuthConfiguration.authorizationCode(from: url))
+        }
+    }
+
     func testCallbackRejectsImplicitTokensWrongOriginAndDuplicateCodes() throws {
         let base = CaptureAuthConfiguration.callbackURL.absoluteString
         XCTAssertEqual(try CaptureAuthConfiguration.authorizationCode(from: URL(string: base + "?code=single-use")!), "single-use")
