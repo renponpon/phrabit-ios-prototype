@@ -35,6 +35,10 @@ struct GuestBetaTest {
         let provider = SyntheticAttest()
         let nonce = String(repeating: "ab", count: 32)
         let fingerprint = String(repeating: "cd", count: 32)
+        let accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let phraseBody = #"{"phraseId":"test-1","direction":"ja-to-zh","sourceText":"駅はどこですか？","targetText":"车站在哪里？","pinyin":"chēzhàn zài nǎlǐ"}"#
+        let explanationChallenge = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        var checkingExplanation = false
         let now = Date(timeIntervalSince1970: 1_799_999_900)
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(60))
         let audio = Data([1, 2, 3])
@@ -65,7 +69,9 @@ struct GuestBetaTest {
                 let payload = try JSONDecoder().decode([String: String].self, from: body)
                 precondition(payload["keyHash"] == fingerprint && headers["Content-Type"] == "application/json")
                 if payload["purpose"] == "device-check" {
-                    let identifier = UUID().uuidString.lowercased()
+                    precondition(payload.count == 2)
+                    let identifier = checkingExplanation ? explanationChallenge : UUID().uuidString.lowercased()
+                    if revoke { allowed = false }
                     return .init(status: 200, body: Data("""
                         {"challengeId":"\(identifier)","nonce":"\(nonce)","expiresAt":"\(expires)"}
                         """.utf8))
@@ -97,6 +103,10 @@ struct GuestBetaTest {
                 try await client.verifyExistingKey()
                 preconditionFailure("Expected registered key only")
             } catch GuestDeviceCheckError.unsupportedKeyState {}
+            do {
+                _ = try await client.explanationProof(accountId: accountId, body: phraseBody)
+                preconditionFailure("Explanation must not enroll a device")
+            } catch GuestDeviceCheckError.unsupportedKeyState {}
             precondition(store.key == original && provider.created == 0 && registrations == 0 && confirmations == 0)
         }
         store.key = nil
@@ -105,6 +115,26 @@ struct GuestBetaTest {
         try await client.verifyExistingKey()
         precondition(registered != nil && store.key == registered)
         precondition(uploads == 0 && registrations == 1 && confirmations == 2 && provider.created == 1)
+        checkingExplanation = true
+        for invalid in ["{}", #"{"audio":"AA=="}"#, String(repeating: "x", count: 24577)] {
+            do {
+                _ = try await client.explanationProof(accountId: accountId, body: invalid)
+                preconditionFailure("Unexpected signing input")
+            } catch GuestBetaTranslation.Failure.invalidReply {}
+        }
+        let proof = try await client.explanationProof(accountId: accountId, body: phraseBody)
+        precondition(proof == ["challengeId": explanationChallenge, "keyHash": fingerprint, "assertion": "Ag=="])
+        precondition(provider.lastDigest == "8d91c73109c2ee270dcc5148a38976717b252e4b9840a125a47c08431e843552")
+        revoke = true
+        provider.lastDigest = nil
+        do {
+            _ = try await client.explanationProof(accountId: accountId, body: phraseBody)
+            preconditionFailure("Consent withdrawn while waiting for the challenge")
+        } catch is CancellationError {}
+        precondition(provider.lastDigest == nil && uploads == 0 && registrations == 1 && store.key == registered)
+        checkingExplanation = false
+        revoke = false
+        allowed = true
         let result = try await client.submitStoppedRecording(audio, milliseconds: 14799, target: .chinese, sessionID: UUID())
         precondition(result.reading == "chēzhàn" && result.remaining == 2)
         let limited: [(String, GuestBetaTranslation.Failure)] = [
@@ -151,10 +181,14 @@ private final class MemoryKey: GuestAttestKeyStore {
 private final class SyntheticAttest: GuestAttestProvider {
     let isSupported = true
     var created = 0
+    var lastDigest: String?
     func generateKey() async throws -> String {
         created += 1
         return Data(repeating: 0xcd, count: 32).base64EncodedString()
     }
     func attestKey(_ identifier: String, clientDataHash: Data) async throws -> Data { Data([1]) }
-    func generateAssertion(_ identifier: String, clientDataHash: Data) async throws -> Data { Data([2]) }
+    func generateAssertion(_ identifier: String, clientDataHash: Data) async throws -> Data {
+        lastDigest = clientDataHash.map { String(format: "%02x", $0) }.joined()
+        return Data([2])
+    }
 }

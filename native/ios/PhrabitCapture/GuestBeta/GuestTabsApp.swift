@@ -146,6 +146,15 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private var task: Task<Void, Never>?
     private var pageID = UUID()
     private var loggingIn = false
+    #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+    private var explanationUntil: TimeInterval = 0
+    private var explanationID: UUID?
+    private var explanationAvailable: Bool {
+        guard active, !loggingIn, operation == nil, config?.permits(web?.url) == true,
+              let path = web?.url?.path else { return false }
+        return ["", "/", "/add", "/library"].contains(path)
+    }
+    #endif
     #if PHRABIT_GUEST_OWNER_VOICE
     @Published var showTicket = false
     private var trial: GuestOwnerVoiceClient?
@@ -182,6 +191,10 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         let taps = """
         document.addEventListener('click', event => {
           if (!event.isTrusted) return;
+          if (event.target.closest('button[data-phrabit-explain]:enabled')) {
+            window.webkit.messageHandlers.phrabitTap.postMessage('explanation');
+            return;
+          }
           const button = event.target.closest('button[data-phrabit-mic]:enabled');
           if (button) window.webkit.messageHandlers.phrabitTap.postMessage(button.dataset.phrabitMic);
         }, true);
@@ -208,6 +221,9 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
 
     func changePhase(_ phase: ScenePhase) {
         active = phase == .active
+        #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+        if !active { explanationUntil = 0; explanationID = nil }
+        #endif
         if active {
             openFromControl()
         } else if phase == .background {
@@ -240,6 +256,10 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageID = UUID()
+        #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+        explanationUntil = 0
+        explanationID = nil
+        #endif
         context = nil
         cancel()
     }
@@ -271,6 +291,11 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             return
         }
         if message.name == "phrabitTap" {
+            #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+            if message.body as? String == "explanation", explanationAvailable, explanationID == nil {
+                explanationUntil = ProcessInfo.processInfo.systemUptime + 10
+            }
+            #endif
             if active, onTranslationTab {
                 switch message.body as? String {
                 case "start": begin()
@@ -287,6 +312,39 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             replyHandler(nil, "invalid")
             return
         }
+        #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+        if data["action"] == "explanation" {
+            let deadline = explanationUntil
+            explanationUntil = 0
+            guard explanationAvailable, explanationID == nil, deadline > ProcessInfo.processInfo.systemUptime,
+                  data.count == 3, let accountId = data["accountId"], let body = data["body"] else {
+                replyHandler(nil, "unavailable")
+                return
+            }
+            let identifier = UUID()
+            explanationID = identifier
+            Task {
+                defer { if explanationID == identifier { explanationID = nil } }
+                let client = GuestBetaTranslation(provider: AppleGuestAttest(),
+                                                  store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+                                                  consent: { [weak self] in
+                    self?.explanationID == identifier && self?.explanationAvailable == true
+                }, exchange: config.exchange)
+                do {
+                    let proof = try await client.explanationProof(accountId: accountId, body: body)
+                    guard explanationID == identifier, explanationAvailable else { throw CancellationError() }
+                    replyHandler(proof, nil)
+                } catch {
+                    replyHandler(nil, "unavailable")
+                }
+            }
+            return
+        }
+        if data["action"] == "login" || data["action"] == "revoke" {
+            explanationUntil = 0
+            explanationID = nil
+        }
+        #endif
         if data["action"] == "login" {
             guard active, operation == nil, !loggingIn, let raw = data["url"], let url = config.loginURL(raw) else {
                 replyHandler(nil, "unavailable")
@@ -377,6 +435,10 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private func begin() {
         pendingUntil = 0
         guard active, context != nil, operation == nil, !loggingIn, onTranslationTab else { return }
+        #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+        explanationUntil = 0
+        explanationID = nil
+        #endif
         #if PHRABIT_GUEST_OWNER_VOICE
         guard !showTicket else { return }
         guard trialReady else {

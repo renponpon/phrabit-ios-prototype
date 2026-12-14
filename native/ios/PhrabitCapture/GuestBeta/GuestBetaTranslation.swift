@@ -57,6 +57,7 @@ final class GuestBetaTranslation {
 
     typealias Exchange = @MainActor (String, [String: String], Data) async throws -> GuestCheckJSONAPI.Reply
     private let provider: GuestAttestProvider
+    private let store: GuestAttestKeyStore
     private let enrollment: GuestDeviceCheckFlow
     private let confirmation: GuestDeviceCheckFlow
     private let exchange: Exchange
@@ -67,6 +68,7 @@ final class GuestBetaTranslation {
     init(provider: GuestAttestProvider, store: GuestAttestKeyStore, now: @escaping () -> Date = Date.init,
          consent: @escaping () -> Bool, exchange: @escaping Exchange) {
         self.provider = provider
+        self.store = store
         self.exchange = exchange
         self.now = now
         self.consent = consent
@@ -106,6 +108,41 @@ final class GuestBetaTranslation {
         try await confirmation.confirm()
         try requireConsent()
     }
+
+    #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+    func explanationProof(accountId: String, body: String) async throws -> [String: String] {
+        guard !active else { throw GuestDeviceCheckError.busy }
+        active = true
+        defer { active = false }
+        try requireConsent()
+        guard let account = UUID(uuidString: accountId), account.uuidString.lowercased() == accountId,
+              account.uuid.6 >> 4 == 4, account.uuid.8 >> 6 == 2, (1...24576).contains(body.utf8.count),
+              let fields = try? JSONDecoder().decode([String: String].self, from: Data(body.utf8)),
+              fields.count == 5, let phrase = fields["phraseId"], (1...100).contains(phrase.utf16.count),
+              let direction = fields["direction"], ["ja-to-zh", "ja-to-en"].contains(direction),
+              let source = fields["sourceText"], (1...500).contains(source.utf16.count),
+              let target = fields["targetText"], (1...2000).contains(target.utf16.count),
+              let reading = fields["pinyin"], reading.utf16.count <= 2000 else { throw Failure.invalidReply }
+        guard provider.isSupported, let key = try store.read(), key.phase == .registered else {
+            throw GuestDeviceCheckError.unsupportedKeyState
+        }
+        let fingerprint = try key.fingerprint()
+        let request = ["purpose": "device-check", "keyHash": fingerprint]
+        let issued = try await exchange("/api/ios/guest/device-check", ["Content-Type": "application/json"],
+                                        JSONEncoder().encode(request))
+        let challenge = try decode(GuestDeviceChallenge.self, issued, limit: 2048)
+        _ = try challenge.nonceData(at: now())
+        try requireConsent()
+        let digest = SHA256.hash(data: Data(body.utf8)).map { String(format: "%02x", $0) }.joined()
+        let message = ["phrabit-ios-guest-explanation-v1", "POST", "/api/phrase/explain", "gemini-v1",
+                       challenge.challengeId, challenge.nonce, fingerprint, accountId, digest].joined(separator: "\n")
+        let assertion = try await provider.generateAssertion(key.identifier, clientDataHash: Data(SHA256.hash(data: Data(message.utf8))))
+        try requireConsent()
+        _ = try challenge.nonceData(at: now())
+        guard (1...1024).contains(assertion.count), try store.read() == key else { throw GuestDeviceCheckError.invalidProof }
+        return ["challengeId": challenge.challengeId, "keyHash": fingerprint, "assertion": assertion.base64EncodedString()]
+    }
+    #endif
 
     func submitStoppedRecording(_ audio: Data, milliseconds: Int, target: Target, sessionID: UUID) async throws -> Result {
         guard !active else { throw GuestDeviceCheckError.busy }

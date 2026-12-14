@@ -141,11 +141,20 @@ test('only the non-recording existing-key variant can sign with the pinned SDK 2
   assert.throws(() => checkBuildToolchain(true, true, 'Xcode 27.2', '26.2'));
 });
 
-test('the SDK 27 unsigned job builds only the existing-key app and control', () => {
+test('SDK 27 unsigned device verification and beta builds are isolated and mutually exclusive', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ios-guest-device-check.yml', import.meta.url), 'utf8');
   const [legacy, device] = workflow.split('  verify-sdk27:');
-  assert.match(legacy, /inputs\.confirm_unsigned && !inputs\.sdk27_device_only/);
-  assert.match(device, /inputs\.confirm_unsigned && inputs\.sdk27_device_only && !inputs\.compile_owner_voice/);
+  assert.match(legacy, /inputs\.confirm_unsigned && !inputs\.sdk27_device_only && !inputs\.sdk27_beta/);
+  assert.match(device, /inputs\.confirm_unsigned && !inputs\.compile_owner_voice && \(inputs\.sdk27_device_only != inputs\.sdk27_beta\)/);
+  const [verification, beta] = device.split('      - name: Build and inspect unsigned beta tabs');
+  assert.ok(verification.includes('if: ${{ inputs.sdk27_device_only }}'));
+  assert.ok(verification.includes('checkVerificationBinary(process.argv[1])'));
+  assert.ok(!verification.includes('xcodegen generate --spec guest-tabs.yml'));
+  assert.ok(beta.includes('if: ${{ inputs.sdk27_beta }}'));
+  assert.ok(beta.includes('xcodegen generate --spec guest-tabs.yml'));
+  assert.ok(beta.includes('CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO'));
+  assert.ok(beta.includes('phrabit-ios-guest-explanation-v1'));
+  assert.ok(beta.includes('!binary.includes("X-Phrabit-Voice-Ticket")'));
   assert.match(device, /runs-on: xcode-27/);
   assert.match(device, /Xcode_27\.2\.app\/Contents\/Developer/);
   assert.match(device, /verificationUnsignedSpec\(\)/);
