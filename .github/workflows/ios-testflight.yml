@@ -76,6 +76,10 @@ on:
         type: string
         required: false
         default: ''
+      sdk27_device_only:
+        description: 既存キー確認専用の本人限定版（録音なし・Xcode 27.2）
+        type: boolean
+        default: false
       owner_voice_preview_origin:
         description: 本人限定・ゲスト音声の専用Previewオリジン（検証コードや秘密値は入れない）
         type: string
@@ -107,11 +111,12 @@ concurrency:
 jobs:
   distribute:
     if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_internal_only && inputs.confirm_guest_no_auto_distribution == contains(fromJSON('["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"]'), inputs.offline_internal_variant) }}
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.sdk27_device_only && 'xcode-27' || 'macos-26-intel' }}
     timeout-minutes: 20
     environment: ios-testflight
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: ${{ inputs.sdk27_device_only && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.2.app/Contents/Developer' }}
+      IOS_SDK27_DEVICE_ONLY: ${{ inputs.sdk27_device_only }}
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
     steps:
       - name: Check approved commit before checkout

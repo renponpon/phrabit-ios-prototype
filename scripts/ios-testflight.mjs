@@ -366,6 +366,17 @@ export function verificationUnsignedSpec() {
   return spec;
 }
 
+export function checkBuildToolchain(deviceOnly, sdk27Requested, xcode, sdk) {
+  assert.equal(sdk27Requested, deviceOnly, 'Xcode 27.2 is reserved for the existing-key verification build');
+  if (deviceOnly) {
+    assert.equal(xcode.split(/\r?\n/)[0], 'Xcode 27.2');
+    assert.equal(sdk.trim(), '27.2');
+  } else {
+    assert.match(xcode, /^Xcode 26\./);
+    assert.match(sdk, /^26\./);
+  }
+}
+
 export function checkVerificationBinary(executable) {
   const bytes = readFileSync(executable);
   for (const marker of ['AVAudioRecorder', 'AVAudioEngine', 'requestRecordPermission', 'X-Phrabit-Voice-Ticket']) {
@@ -692,6 +703,9 @@ function main(stage) {
   validateExecution(environment);
   if (stage === 'prepare') {
     const offlineVariant = offlineInternalVariant(environment);
+    const ownerTabs = ownerTabsSettings(environment);
+    checkBuildToolchain(ownerTabs?.deviceOnly === true, environment.IOS_SDK27_DEVICE_ONLY === 'true',
+      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'));
     const standalone = standaloneBuilds.get(offlineVariant);
     const offline = standalone || Boolean(offlineBuild(offlineVariant));
     const previewSettings = previewAuthSettings(environment);
@@ -759,7 +773,7 @@ function main(stage) {
     state.audioPilotVariant = pilotVariant;
     state.offlineInternalVariant = offlineVariant;
     if (offlineVariant === ownerVoiceVariant) state.ownerVoiceOrigin = environment.IOS_GUEST_OWNER_VOICE_ORIGIN;
-    state.ownerTabs = ownerTabsSettings(environment);
+    state.ownerTabs = ownerTabs;
     if (offlineVariant === firstEnrollmentVariant) {
       state.enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN;
       state.enrollmentExportExempt = enrollmentExportExempt(environment);
@@ -878,8 +892,8 @@ function main(stage) {
     assertAudioPilotVariant(state.audioPilotVariant, audioPilot);
     const translationHomePilot = state.audioPilotVariant === 'translation-home';
     assert.equal(infoProperties[translationHomePilotMarker], translationHomePilot ? true : undefined, 'Preview translation home marker does not match runner state');
-    assert.match(run('xcodebuild', ['-version'], 'xcode-version'), /^Xcode 26\./);
-    assert.match(run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'), /^26\./);
+    checkBuildToolchain(deviceOnly, environment.IOS_SDK27_DEVICE_ONLY === 'true',
+      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'));
     if (state.previewAuthOnly || offline) {
       if (state.previewAuthOnly) run('plutil', ['-replace', 'NSPrivacyCollectedDataTypes', '-json', JSON.stringify(previewAuthPrivacyCategories(settings)), 'App/PrivacyInfo.xcprivacy'], 'preview-auth-privacy');
       assertInternalExport(audioPilot || offline);
@@ -1005,6 +1019,7 @@ function main(stage) {
           const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(bundle, 'Info.plist')], label + '-plist'));
           assert.equal(info.CFBundleIdentifier, id);
           assert.equal(info.CFBundleVersion, state.buildNumber);
+          if (deviceOnly) assert.equal(info.DTSDKName, 'iphoneos27.2', 'Unexpected SDK in device-check bundle');
           assert.equal(info[ownerVoiceOriginKey], appTarget ? state.ownerVoiceOrigin : undefined);
           assert.equal(info.NSMicrophoneUsageDescription, appTarget ? microphone : undefined);
           if (appTarget && deviceOnly) checkVerificationBinary(path.join(bundle, 'PhrabitCapture'));

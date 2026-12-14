@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { checkBuildToolchain } from './ios-testflight.mjs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { approvedPreviewProjectDigest, assertDistributionProfileAppAttestProduction, assertGuestConnectionBundle, assertGuestDeviceInAppBundle, assertGuestDeviceProbeBundle, assertTestFlightUploadAllowed, audioPilotMode, classifyCommandFailure, dependencyRevisions, distributionSpec, guestConnectionDistributionSpec, guestDeviceInAppDistributionSpec, guestDeviceInAppUnsignedReleaseSpec, guestDeviceProbeDistributionSpec, guestUnsignedSpec, inspectEncryptionEvidence, offlineInternalVariant, previewAuthPrivacyCategories, previewAuthSettings, targetSettingsArguments, validateExecution } from './ios-testflight.mjs';
@@ -124,9 +125,34 @@ test('distribution workflow stays manually gated and separate from unsigned CI',
   assert.match(workflow, /default: false/);
   assert.match(workflow, /if: \$\{\{ always\(\) \}\}/);
   assert.match(workflow, /persist-credentials: false/);
-  assert.match(workflow, /runs-on: macos-26-intel/);
+  assert.ok(workflow.includes("runs-on: ${{ inputs.sdk27_device_only && 'xcode-27' || 'macos-26-intel' }}"));
+  assert.ok(workflow.includes("IOS_SDK27_DEVICE_ONLY: ${{ inputs.sdk27_device_only }}"));
+  assert.ok(workflow.includes("inputs.sdk27_device_only && '/Applications/Xcode_27.2.app/Contents/Developer'"));
   assert.doesNotMatch(workflow, /^\s+(push|pull_request|schedule):/m);
   assert.doesNotMatch(workflow, /upload-artifact|actions\/cache|allowProvisioningUpdates/);
+});
+
+test('only the non-recording existing-key variant can sign with the pinned SDK 27 toolchain', () => {
+  checkBuildToolchain(true, true, 'Xcode 27.2\nBuild version 27B52\n', '27.2\n');
+  checkBuildToolchain(false, false, 'Xcode 26.2', '26.2');
+  assert.throws(() => checkBuildToolchain(true, false, 'Xcode 26.2', '26.2'));
+  assert.throws(() => checkBuildToolchain(false, true, 'Xcode 27.2', '27.2'));
+  assert.throws(() => checkBuildToolchain(true, true, 'Xcode 26.2', '27.2'));
+  assert.throws(() => checkBuildToolchain(true, true, 'Xcode 27.2', '26.2'));
+});
+
+test('the SDK 27 unsigned job builds only the existing-key app and control', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ios-guest-device-check.yml', import.meta.url), 'utf8');
+  const [legacy, device] = workflow.split('  verify-sdk27:');
+  assert.match(legacy, /inputs\.confirm_unsigned && !inputs\.sdk27_device_only/);
+  assert.match(device, /inputs\.confirm_unsigned && inputs\.sdk27_device_only && !inputs\.compile_owner_voice/);
+  assert.match(device, /runs-on: xcode-27/);
+  assert.match(device, /Xcode_27\.2\.app\/Contents\/Developer/);
+  assert.match(device, /verificationUnsignedSpec\(\)/);
+  assert.match(device, /CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);
+  assert.match(device, /PhrabitCaptureControl\.appex[\s\S]*DTSDKName[\s\S]*iphoneos27\.2/);
+  assert.match(device, /checkVerificationBinary\(process\.argv\[1\]\)/);
+  assert.doesNotMatch(device, /secrets\.|environment:|upload-artifact|altool|exportArchive|guestOwnerVoiceUnsignedSpec/);
 });
 
 test('diagnostics disclose only fixed categories or Apple error codes', () => {
