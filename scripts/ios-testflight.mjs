@@ -70,6 +70,17 @@ function offlineBuild(variant) {
   return offlineBuilds.get(variant);
 }
 
+const verificationFlag = 'PHRABIT_TABS_DEVICE_ONLY';
+
+export function checkOfflineFlags(conditions, variantName, deviceOnly) {
+  const selected = offlineBuild(variantName);
+  if (deviceOnly) assert.equal(variantName, ownerVoiceVariant, 'Device verification requires the owner tabs build');
+  assert.equal(conditions.includes(verificationFlag), deviceOnly, 'Device verification flag must match both targets');
+  for (const variant of offlineBuilds.values()) {
+    assert.equal(conditions.includes(variant.flag), !deviceOnly && variant === selected, 'Offline flags must match both targets');
+  }
+}
+
 export function validateExecution(environment) {
   assert.equal(environment.GITHUB_ACTIONS, 'true', 'GitHub Actions is required');
   assert.equal(environment.GITHUB_REPOSITORY, 'renponpon/phrabit-ios-prototype', 'Dedicated prototype repository only');
@@ -341,7 +352,7 @@ function verificationSpec(spec) {
   app.info.properties.PhrabitVerifyExistingKeyOnly = true;
   app.info.properties.NSMicrophoneUsageDescription = verificationMessage;
   for (const target of Object.values(spec.targets)) {
-    target.settings.configs.Release.SWIFT_ACTIVE_COMPILATION_CONDITIONS = '$(inherited) PHRABIT_TABS_DEVICE_ONLY';
+    target.settings.configs.Release.SWIFT_ACTIVE_COMPILATION_CONDITIONS = '$(inherited) ' + verificationFlag;
   }
   app.settings.configs.Release.EXCLUDED_SOURCE_FILE_NAMES = 'AudioRecorder.swift CaptureM4AEncoder.swift';
   return spec;
@@ -911,9 +922,7 @@ function main(stage) {
       const conditions = (targetSettings.SWIFT_ACTIVE_COMPILATION_CONDITIONS ?? '').split(/\s+/);
       assert.equal(conditions.includes(audioPilotFlag), audioPilot && target === 'PhrabitCapture', 'Audio pilot flag must be app-only');
       assert.equal(conditions.includes(translationHomePilotFlag), translationHomePilot && target === 'PhrabitCapture', 'Preview translation home flag must match the selected app variant');
-      for (const variant of offlineBuilds.values()) {
-        assert.equal(conditions.includes(variant.flag), variant === offline, 'Offline flags must match both targets');
-      }
+      checkOfflineFlags(conditions, state.offlineInternalVariant, deviceOnly);
     }
     console.log('Manual distribution identity, team, profile, and build version verified for both targets.');
     const archivePath = path.join(privateRoot, 'PhrabitCapture.xcarchive');

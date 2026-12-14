@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { assertTestFlightUploadAllowed, guestOwnerVoiceUnsignedSpec, offlineInternalVariant, verificationUnsignedSpec } from "./ios-testflight.mjs";
+import { assertTestFlightUploadAllowed, checkOfflineFlags, guestOwnerVoiceUnsignedSpec, offlineInternalVariant, verificationUnsignedSpec } from "./ios-testflight.mjs";
 
 const read = file => readFileSync(new URL("../native/ios/PhrabitCapture/" + file, import.meta.url), "utf8");
 const origin = "https://phrabit-ios-enrollment-preview-123456789-renponpons-projects.vercel.app";
 const deviceEnvironment = 'com.apple.developer.devicecheck.appattest-environment';
+
+test("signed archive requires exactly the selected mode for both the app and control", () => {
+  const variant = "guest-owner-voice";
+  for (const deviceOnly of [true, false]) {
+    const spec = deviceOnly ? verificationUnsignedSpec() : guestOwnerVoiceUnsignedSpec(true);
+    for (const target of Object.values(spec.targets)) {
+      const flags = target.settings.configs.Release.SWIFT_ACTIVE_COMPILATION_CONDITIONS.split(/\s+/);
+      checkOfflineFlags(flags, variant, deviceOnly);
+      assert.throws(() => checkOfflineFlags(flags, variant, !deviceOnly));
+      assert.throws(() => checkOfflineFlags([], variant, deviceOnly));
+      assert.throws(() => checkOfflineFlags(["PHRABIT_TABS_DEVICE_ONLY", "PHRABIT_GUEST_OWNER_VOICE"], variant, deviceOnly));
+    }
+  }
+  assert.throws(() => checkOfflineFlags(["PHRABIT_TABS_DEVICE_ONLY"], "none", true));
+  assert.throws(() => checkOfflineFlags(["PHRABIT_TABS_DEVICE_ONLY"], "none", false));
+});
 
 test("device-only tabs omit recording, reject unapproved hosts and use registered keys only", () => {
   const { targets } = verificationUnsignedSpec();
