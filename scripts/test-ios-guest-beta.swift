@@ -6,22 +6,27 @@ struct GuestBetaTest {
     static func checkTabs() {
         precondition(GuestTabsConfiguration(settings: [:]) == nil)
         let settings = [
-            "PhrabitTabsOrigin": "https://tabs-fixture.vercel.app",
-            "PhrabitGuestAPIOrigin": "https://voice-fixture.vercel.app",
-            "PhrabitTabsAuthOrigin": "https://auth-fixture.supabase.co"
+            "PhrabitTabsOrigin": "https://phrabit-fixture-beta-web.vercel.app",
+            "PhrabitGuestAPIOrigin": "https://phrabit-fixture-beta-voice.vercel.app",
+            "PhrabitTabsAuthOrigin": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co"
         ]
         guard let config = GuestTabsConfiguration(settings: settings) else { fatalError("fixture") }
         precondition(config.permits(config.web.appendingPathComponent("library")))
         precondition(!config.permits(config.api))
         precondition(!config.permits(URL(string: "https://tabs-fixture.vercel.app.other.invalid")))
         precondition(!config.permits(URL(string: "http://tabs-fixture.vercel.app")))
-        let login = "https://auth-fixture.supabase.co/auth/v1/authorize?provider=google&redirect_to=com.phrabit.app%3A%2F%2Fauth%2Fcallback&prompt=select_account&code_challenge_method=s256&code_challenge="
+        var changed = settings
+        changed["PhrabitGuestAPIOrigin"] = "https://phrabit-other-beta-voice.vercel.app"
+        precondition(GuestTabsConfiguration(settings: changed) == nil)
+        changed["PhrabitTabsOrigin"] = "https://phrabit-random-deployment.vercel.app"
+        precondition(GuestTabsConfiguration(settings: changed) == nil)
+        let login = "https://aaaaaaaaaaaaaaaaaaaa.supabase.co/auth/v1/authorize?provider=google&redirect_to=com.phrabit.app%3A%2F%2Fauth%2Fcallback&prompt=select_account&code_challenge_method=s256&code_challenge="
             + String(repeating: "a", count: 43) + "&skip_http_redirect=true"
         guard let url = config.loginURL(login) else { fatalError("PKCE") }
         precondition(!url.absoluteString.contains("skip_http_redirect"))
         precondition(config.loginURL(login + "&redirect_to=other") == nil)
         precondition(config.loginURL(login.replacingOccurrences(of: "s256", with: "plain")) == nil)
-        precondition(config.loginURL(login.replacingOccurrences(of: "auth-fixture", with: "other")) == nil)
+        precondition(config.loginURL(login.replacingOccurrences(of: "aaaaaaaaaaaaaaaaaaaa", with: "other")) == nil)
     }
 
     static func main() async throws {
@@ -36,11 +41,16 @@ struct GuestBetaTest {
         var allowed = true
         var uploads = 0
         var registrations = 0
+        var confirmations = 0
         var revoke = false
+        var challengeError: String?
         let client = GuestBetaTranslation(provider: provider, store: store, now: { now }, consent: { allowed }) { path, headers, body in
             precondition(headers["X-Phrabit-Voice-Ticket"] == nil)
             switch path {
             case "/api/ios/guest/challenge":
+                if let challengeError {
+                    return .init(status: 429, body: Data(challengeError.utf8))
+                }
                 let payload = try JSONDecoder().decode([String: String].self, from: body)
                 precondition(payload["keyHash"] == fingerprint)
                 if revoke { allowed = false }
@@ -51,6 +61,18 @@ struct GuestBetaTest {
             case "/api/ios/guest/register":
                 registrations += 1
                 return .init(status: 201, body: Data(#"{"status":"registered"}"#.utf8))
+            case "/api/ios/guest/device-check":
+                let payload = try JSONDecoder().decode([String: String].self, from: body)
+                precondition(payload["keyHash"] == fingerprint && headers["Content-Type"] == "application/json")
+                if payload["purpose"] == "device-check" {
+                    let identifier = UUID().uuidString.lowercased()
+                    return .init(status: 200, body: Data("""
+                        {"challengeId":"\(identifier)","nonce":"\(nonce)","expiresAt":"\(expires)"}
+                        """.utf8))
+                }
+                precondition(payload["proof"] != nil && payload["challengeId"] != nil)
+                confirmations += 1
+                return .init(status: 200, body: Data(#"{"status":"verified"}"#.utf8))
             case "/api/ios/guest/capture":
                 uploads += 1
                 precondition(body == audio && headers["X-Phrabit-Consent"] == "audio-consent-v1")
@@ -63,8 +85,33 @@ struct GuestBetaTest {
             default: throw GuestDeviceCheckError.unexpectedResponse
             }
         }
-        let result = try await client.submitStoppedRecording(audio, milliseconds: 14800, target: .chinese, sessionID: UUID())
+        do {
+            _ = try await client.submitStoppedRecording(audio, milliseconds: 14800, target: .chinese, sessionID: UUID())
+            fatalError("Auto-stop must never send")
+        } catch GuestBetaTranslation.Failure.invalidRecording {}
+        precondition(uploads == 0 && registrations == 0)
+        try await client.prepareWithoutAudio()
+        try await client.prepareWithoutAudio()
+        precondition(uploads == 0 && registrations == 1 && confirmations == 2 && provider.created == 1)
+        let result = try await client.submitStoppedRecording(audio, milliseconds: 14799, target: .chinese, sessionID: UUID())
         precondition(result.reading == "chēzhàn" && result.remaining == 2)
+        let limited: [(String, GuestBetaTranslation.Failure)] = [
+            (#"{"code":"daily_limited","resetAt":"2027-01-01T00:00:00.000Z"}"#, .daily(result.resetAt)),
+            (#"{"code":"burst_limited","retryAt":"2027-01-01T00:00:00.000Z"}"#, .tooFrequent(result.resetAt)),
+            (#"{"code":"budget_limited"}"#, .budget),
+            (#"{"code":"duplicate"}"#, .duplicate),
+            (#"{"code":"unverified"}"#, .device)
+        ]
+        for (body, expected) in limited {
+            challengeError = body
+            do {
+                _ = try await client.submitStoppedRecording(audio, milliseconds: 1000, target: .english, sessionID: UUID())
+                fatalError("Closed challenge must not send audio")
+            } catch let failure as GuestBetaTranslation.Failure {
+                precondition(failure == expected && !failure.message.isEmpty)
+            }
+        }
+        challengeError = nil
         revoke = true
         do {
             _ = try await client.submitStoppedRecording(audio, milliseconds: 3000, target: .english, sessionID: UUID())

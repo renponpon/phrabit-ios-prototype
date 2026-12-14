@@ -5,7 +5,32 @@ import Foundation
 final class GuestBetaTranslation {
     enum Target: String { case chinese = "zh", english = "en" }
     enum Failure: Error, Equatable {
-        case invalidRecording, unavailable, daily, tooFrequent, device, provider, invalidReply
+        case invalidRecording, unavailable, daily(Date?), tooFrequent(Date?), device, provider, invalidReply
+        case budget, duplicate, timeout
+
+        var message: String {
+            switch self {
+            case .daily(let reset): return "音声翻訳の利用上限に達しました。" + nextTime(reset)
+            case .tooFrequent(let retry):
+                return retry == nil ? "少し待ってからお試しください。" : "利用が集中しています。" + nextTime(retry)
+            case .budget: return "現在、音声翻訳を休止しています。保存とドリルは引き続き使えます。"
+            case .duplicate: return "この音声はすでに受け付けました。再送はしていません。"
+            case .device: return "端末を確認できませんでした。アプリを削除せず、更新がないかご確認ください。"
+            case .invalidRecording: return "録音を確認できませんでした。短く区切って話してください。"
+            case .timeout: return "翻訳に時間がかかっています。自動で再送はしません。"
+            case .provider, .invalidReply: return "翻訳結果を取得できませんでした。自動で再送はしません。"
+            case .unavailable: return "現在、音声翻訳を利用できません。しばらくしてからお試しください。"
+            }
+        }
+
+        private func nextTime(_ date: Date?) -> String {
+            guard let date else { return "" }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "ja_JP")
+            formatter.timeZone = .autoupdatingCurrent
+            formatter.dateFormat = "M/d HH:mm"
+            return formatter.string(from: date) + "以降にお試しください。"
+        }
     }
     struct Result: Decodable {
         let requestId: String
@@ -19,7 +44,11 @@ final class GuestBetaTranslation {
         let remaining: Int
         let resetAt: Date
     }
-    private struct Problem: Decodable { let code: String }
+    private struct Problem: Decodable {
+        let code: String
+        let resetAt: Date?
+        let retryAt: Date?
+    }
     private struct Challenge: Encodable {
         let purpose = "capture"
         let keyHash: String
@@ -29,6 +58,7 @@ final class GuestBetaTranslation {
     typealias Exchange = @MainActor (String, [String: String], Data) async throws -> GuestCheckJSONAPI.Reply
     private let provider: GuestAttestProvider
     private let enrollment: GuestDeviceCheckFlow
+    private let confirmation: GuestDeviceCheckFlow
     private let exchange: Exchange
     private let now: () -> Date
     private let consent: () -> Bool
@@ -46,11 +76,31 @@ final class GuestBetaTranslation {
             return try await exchange(route.rawValue, ["Content-Type": "application/json"], body)
         }
         enrollment = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: api, now: now)
+        let check = GuestCheckJSONAPI { route, body in
+            try Task.checkCancellation()
+            guard consent() else { throw CancellationError() }
+            guard route != .register else { throw Failure.device }
+            return try await exchange("/api/ios/guest/device-check", ["Content-Type": "application/json"], body)
+        }
+        confirmation = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: check, now: now)
+    }
+
+    func prepareWithoutAudio() async throws {
+        guard !active else { throw GuestDeviceCheckError.busy }
+        active = true
+        defer { active = false }
+        try requireConsent()
+        do {
+            _ = try await enrollment.registeredKeyForTranslation(consent: consent)
+        } catch GuestDeviceCheckError.confirmationRequired {}
+        try requireConsent()
+        try await confirmation.confirm()
+        try requireConsent()
     }
 
     func submitStoppedRecording(_ audio: Data, milliseconds: Int, target: Target, sessionID: UUID) async throws -> Result {
         guard !active else { throw GuestDeviceCheckError.busy }
-        guard (1...(512 * 1024)).contains(audio.count), (1...15_000).contains(milliseconds),
+        guard (1...(512 * 1024)).contains(audio.count), (1..<14_800).contains(milliseconds),
               sessionID.uuid.6 >> 4 == 4, sessionID.uuid.8 >> 6 == 2 else { throw Failure.invalidRecording }
         active = true
         defer { active = false }
@@ -114,9 +164,13 @@ final class GuestBetaTranslation {
             return date
         }
         guard reply.status == 200 else {
-            switch (try? decoder.decode(Problem.self, from: reply.body))?.code {
-            case "daily_limited": throw Failure.daily
-            case "burst_limited", "challenge_rate_limited", "busy": throw Failure.tooFrequent
+            let problem = try? decoder.decode(Problem.self, from: reply.body)
+            switch problem?.code {
+            case "daily_limited": throw Failure.daily(problem?.resetAt)
+            case "burst_limited", "challenge_rate_limited", "busy": throw Failure.tooFrequent(problem?.retryAt)
+            case "budget_limited": throw Failure.budget
+            case "duplicate": throw Failure.duplicate
+            case "timeout": throw Failure.timeout
             case "unverified": throw Failure.device
             case "provider_failed": throw Failure.provider
             default: throw Failure.unavailable

@@ -18,6 +18,14 @@ struct GuestTabsConfiguration {
         guard let web = origin("PhrabitTabsOrigin", suffix: ".vercel.app"),
               let api = origin("PhrabitGuestAPIOrigin", suffix: ".vercel.app"),
               let auth = origin("PhrabitTabsAuthOrigin", suffix: ".supabase.co") else { return nil }
+        #if !PHRABIT_GUEST_OWNER_VOICE
+        guard let webHost = web.host, let authHost = auth.host,
+              webHost.range(of: #"\Aphrabit-[a-z0-9]{3,24}-beta-web\.vercel\.app\z"#,
+                            options: .regularExpression) != nil,
+              api.host == webHost.replacingOccurrences(of: "-beta-web.", with: "-beta-voice."),
+              authHost.range(of: #"\A[a-z]{20}\.supabase\.co\z"#,
+                             options: .regularExpression) != nil else { return nil }
+        #endif
         self.web = web
         self.api = api
         self.auth = auth
@@ -45,7 +53,7 @@ struct GuestTabsConfiguration {
 
     @MainActor
     func exchange(path: String, headers: [String: String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
-        guard ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/capture"].contains(path)
+        guard ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/device-check", "/api/ios/guest/capture"].contains(path)
         else { throw GuestBetaTranslation.Failure.unavailable }
         try Task.checkCancellation()
         let capture = path == "/api/ios/guest/capture"

@@ -19,9 +19,17 @@ struct GuestTabsApp: App {
                         #endif
                         .alert("音声を使って翻訳しますか？", isPresented: $tabs.askConsent) {
                             Button("キャンセル", role: .cancel) { tabs.cancel() }
+                            #if !PHRABIT_GUEST_OWNER_VOICE
+                            Button("同意して設定のみ行う") { tabs.accept(record: false) }
+                            #endif
                             Button("同意して録音") { tabs.accept() }
                         } message: {
-                            Text("「停止して翻訳」を押すと、音声をOpenAIに、認識した日本語をGoogle Geminiに送ります。14.8秒で自動停止した場合は送信しません。ログインメニューで同意を取り消せます。")
+                            Text("不正利用を防ぐため端末を確認します。「停止して翻訳」を押すと、音声をOpenAIに、認識した日本語をGoogle Geminiに送ります。14.8秒で自動停止した場合は送信しません。ログインメニューで同意を取り消せます。")
+                        }
+                        .alert("端末を確認できました", isPresented: $tabs.setupCompleted) {
+                            Button("閉じる", role: .cancel) {}
+                        } message: {
+                            Text("録音・翻訳はしていません。次回から音声ボタンで録音できます。")
                         }
                         .overlay {
                             if tabs.failed {
@@ -94,6 +102,7 @@ private struct GuestTabsView: UIViewRepresentable {
 @MainActor
 private final class GuestTabsController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     @Published var askConsent = false
+    @Published var setupCompleted = false
     @Published var failed = false
     private(set) var web: WKWebView?
     private let config = GuestTabsConfiguration()
@@ -137,6 +146,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         super.init()
         guard config != nil else { return }
         let settings = WKWebViewConfiguration()
+        settings.websiteDataStore = .default()
         let content = settings.userContentController
         content.addScriptMessageHandler(self, contentWorld: .page, name: "phrabitApp")
         content.addScriptMessageHandler(self, contentWorld: .defaultClient, name: "phrabitTap")
@@ -345,10 +355,40 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         if consent { start() } else { askConsent = true }
     }
 
-    func accept() {
-        guard operation != nil, let config else { return }
+    func accept(record: Bool = true) {
+        guard let identifier = operation, let config else { return }
+        #if PHRABIT_GUEST_OWNER_VOICE
         UserDefaults.standard.set(config.api.absoluteString, forKey: consentKey)
         start()
+        #else
+        task = Task {
+            let client = GuestBetaTranslation(provider: AppleGuestAttest(),
+                                              store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+                                              consent: { [weak self] in
+                self?.operation == identifier && self?.onTranslationTab == true
+            }, exchange: config.exchange)
+            do {
+                try await client.prepareWithoutAudio()
+                guard operation == identifier, onTranslationTab, !Task.isCancelled else { return }
+                UserDefaults.standard.set(config.api.absoluteString, forKey: consentKey)
+                task = nil
+                if record && active {
+                    start()
+                } else {
+                    operation = nil
+                    emit("cancelled")
+                    setupCompleted = true
+                }
+            } catch {
+                guard operation == identifier else { return }
+                if error is URLError {
+                    cancel("通信が途切れました。接続を確認してもう一度お試しください。録音はしていません。")
+                } else {
+                    cancel("端末を確認できませんでした。アプリは削除しないでください。録音はしていません。")
+                }
+            }
+        }
+        #endif
     }
 
     private func start() {
@@ -413,14 +453,20 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 let result = try await client.submitStoppedRecording(data, milliseconds: duration, target: target, sessionID: identifier)
                 guard operation == identifier else { return }
                 emit("result", ["source": result.sourceText, "text": result.targetText,
-                                "language": result.targetLanguage, "reading": result.reading ?? ""])
+                                "language": result.targetLanguage, "reading": result.reading ?? "",
+                                "remaining": String(result.remaining),
+                                "resetAt": ISO8601DateFormatter().string(from: result.resetAt)])
                 operation = nil
                 task = nil
             } catch {
                 guard operation == identifier else { return }
                 switch error {
-                case GuestBetaTranslation.Failure.daily: cancel("今日の利用上限に達しました。")
-                case GuestBetaTranslation.Failure.tooFrequent: cancel("少し待ってからお試しください。")
+                case let failure as GuestBetaTranslation.Failure: cancel(failure.message)
+                case GuestDeviceCheckError.confirmationRequired:
+                    cancel("端末登録の結果を確認できません。アプリを削除せず、お問い合わせください。")
+                case GuestDeviceCheckError.unsupported: cancel("この端末では音声翻訳を利用できません。")
+                case is URLError: cancel("通信が途切れました。自動で再送はしません。")
+                case is CancellationError: cancel()
                 default: cancel("音声翻訳を完了できませんでした。")
                 }
             }
