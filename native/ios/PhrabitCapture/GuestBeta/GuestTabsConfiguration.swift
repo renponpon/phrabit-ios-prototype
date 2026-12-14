@@ -53,10 +53,16 @@ struct GuestTabsConfiguration {
 
     @MainActor
     func exchange(path: String, headers: [String: String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
+        #if PHRABIT_TABS_DEVICE_ONLY
+        guard path == "/api/ios/guest/device-check", headers == ["Content-Type": "application/json"],
+              body.count <= 2048 else { throw GuestBetaTranslation.Failure.unavailable }
+        let capture = false
+        #else
         guard ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/device-check", "/api/ios/guest/capture"].contains(path)
         else { throw GuestBetaTranslation.Failure.unavailable }
-        try Task.checkCancellation()
         let capture = path == "/api/ios/guest/capture"
+        #endif
+        try Task.checkCancellation()
         var request = URLRequest(url: api.appendingPathComponent(String(path.dropFirst())),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: capture ? 90 : 12)
         request.httpMethod = "POST"

@@ -208,10 +208,11 @@ final class GuestDeviceCheckFlow {
         return registered
     }
 
-    func confirm() async throws {
+    func confirm(registeredOnly: Bool = false) async throws {
         try begin()
         defer { busy = false }
-        guard let saved = try keyStore.read(), saved.phase != .allocated else { throw GuestDeviceCheckError.unsupportedKeyState }
+        guard let saved = try keyStore.read(), saved.phase != .allocated,
+              !registeredOnly || saved.phase == .registered else { throw GuestDeviceCheckError.unsupportedKeyState }
         let keyHash = try saved.fingerprint()
         let challenge = try await api.challenge(.deviceCheck, keyHash: keyHash)
         let clientDataHash = try challenge.clientDataHash(for: .deviceCheck, keyHash: keyHash, at: now())

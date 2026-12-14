@@ -90,8 +90,20 @@ struct GuestBetaTest {
             fatalError("Auto-stop must never send")
         } catch GuestBetaTranslation.Failure.invalidRecording {}
         precondition(uploads == 0 && registrations == 0)
+        for phase: GuestAttestKey.Phase? in [nil, .allocated, .awaitingConfirmation] {
+            store.key = phase.map { GuestAttestKey(identifier: Data(repeating: 0xcd, count: 32).base64EncodedString(), phase: $0) }
+            let original = store.key
+            do {
+                try await client.verifyExistingKey()
+                preconditionFailure("Expected registered key only")
+            } catch GuestDeviceCheckError.unsupportedKeyState {}
+            precondition(store.key == original && provider.created == 0 && registrations == 0 && confirmations == 0)
+        }
+        store.key = nil
         try await client.prepareWithoutAudio()
-        try await client.prepareWithoutAudio()
+        let registered = store.key
+        try await client.verifyExistingKey()
+        precondition(registered != nil && store.key == registered)
         precondition(uploads == 0 && registrations == 1 && confirmations == 2 && provider.created == 1)
         let result = try await client.submitStoppedRecording(audio, milliseconds: 14799, target: .chinese, sessionID: UUID())
         precondition(result.reading == "chēzhàn" && result.remaining == 2)
@@ -123,7 +135,7 @@ struct GuestBetaTest {
 
 @MainActor
 private final class MemoryKey: GuestAttestKeyStore {
-    private var key: GuestAttestKey?
+    var key: GuestAttestKey?
     func read() throws -> GuestAttestKey? { key }
     func insert(_ new: GuestAttestKey) throws {
         precondition(key == nil)

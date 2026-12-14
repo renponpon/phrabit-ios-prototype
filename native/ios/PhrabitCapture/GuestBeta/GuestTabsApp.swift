@@ -2,6 +2,10 @@ import SwiftUI
 import WebKit
 import PhrabitCaptureCore
 
+#if PHRABIT_TABS_DEVICE_ONLY && PHRABIT_GUEST_OWNER_VOICE
+#error("Device verification cannot use the voice trial")
+#endif
+
 @main
 struct GuestTabsApp: App {
     @Environment(\.scenePhase) private var phase
@@ -17,6 +21,25 @@ struct GuestTabsApp: App {
                             OwnerTrialSheet(tabs: tabs)
                         }
                         #endif
+                        #if PHRABIT_TABS_DEVICE_ONLY
+                        .alert("登録済みの端末キーを確認しますか？", isPresented: $tabs.askConsent) {
+                            Button("キャンセル", role: .cancel) { tabs.cancel() }
+                            Button("確認する") { tabs.verifyKey() }
+                        } message: {
+                            Text("検証先に端末の署名を送ります。キーの作り直し・録音・翻訳はしません。")
+                        }
+                        .overlay {
+                            if tabs.verifying {
+                                VStack {
+                                    ProgressView("端末キーを確認中…")
+                                    Button("中止") { tabs.cancel() }
+                                }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            }
+                        }
+                        .alert(tabs.checkResult, isPresented: $tabs.setupCompleted) {
+                            Button("閉じる", role: .cancel) {}
+                        }
+                        #else
                         .alert("音声を使って翻訳しますか？", isPresented: $tabs.askConsent) {
                             Button("キャンセル", role: .cancel) { tabs.cancel() }
                             #if !PHRABIT_GUEST_OWNER_VOICE
@@ -31,6 +54,7 @@ struct GuestTabsApp: App {
                         } message: {
                             Text("録音・翻訳はしていません。次回から音声ボタンで録音できます。")
                         }
+                        #endif
                         .overlay {
                             if tabs.failed {
                                 ContentUnavailableView {
@@ -107,7 +131,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private(set) var web: WKWebView?
     private let config = GuestTabsConfiguration()
     private let browser = CaptureBrowserLogin()
+    #if PHRABIT_TABS_DEVICE_ONLY
+    @Published var verifying = false
+    @Published var checkResult = ""
+    #else
     private let recorder = AudioRecorder()
+    #endif
     private var context: String?
     private var target: GuestBetaTranslation.Target?
     private var pendingUntil: TimeInterval = 0
@@ -163,9 +192,11 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         view.uiDelegate = self
         view.scrollView.contentInsetAdjustmentBehavior = .never
         web = view
+        #if !PHRABIT_TABS_DEVICE_ONLY
         recorder.onTimeLimit = { [weak self] in self?.cancel("14.8秒で停止しました。音声は送信していません。") }
         recorder.onFailure = { [weak self] in self?.cancel("録音できませんでした。") }
         recorder.onInterruption = { [weak self] in self?.cancel("録音が中断されました。") }
+        #endif
         load()
     }
 
@@ -243,7 +274,9 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             if active, onTranslationTab {
                 switch message.body as? String {
                 case "start": begin()
+                #if !PHRABIT_TABS_DEVICE_ONLY
                 case "stop": stop()
+                #endif
                 default: break
                 }
             }
@@ -300,7 +333,9 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             trial = nil
             showTicket = false
             #endif
+            #if !PHRABIT_TABS_DEVICE_ONLY
             UserDefaults.standard.removeObject(forKey: consentKey)
+            #endif
             pendingUntil = 0
             cancel()
         } else if let identifier = data["context"], UUID(uuidString: identifier) != nil {
@@ -351,10 +386,44 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         }
         #endif
         operation = UUID()
+        #if PHRABIT_TABS_DEVICE_ONLY
+        askConsent = true
+        #else
         emit("preparing")
         if consent { start() } else { askConsent = true }
+        #endif
     }
 
+    #if PHRABIT_TABS_DEVICE_ONLY
+    func verifyKey() {
+        guard let identifier = operation, active, onTranslationTab, let config, task == nil else { cancel(); return }
+        verifying = true
+        task = Task {
+            let client = GuestBetaTranslation(provider: AppleGuestAttest(),
+                                              store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+                                              consent: { [weak self] in
+                self?.operation == identifier && self?.onTranslationTab == true
+            }, exchange: config.exchange)
+            let result: String
+            do {
+                try await client.verifyExistingKey()
+                result = "同じキーで再確認できました。録音・翻訳はしていません。"
+            } catch GuestDeviceCheckError.unsupportedKeyState {
+                result = "登録済みのキーが見つかりません。新規登録はしていません。"
+            } catch is URLError {
+                result = "検証先と通信できませんでした。キーは変更していません。"
+            } catch {
+                result = "署名を確認できませんでした。キーは変更していません。"
+            }
+            guard operation == identifier, !Task.isCancelled else { return }
+            task = nil
+            operation = nil
+            verifying = false
+            checkResult = result
+            setupCompleted = true
+        }
+    }
+    #else
     func accept(record: Bool = true) {
         guard let identifier = operation, let config else { return }
         #if PHRABIT_GUEST_OWNER_VOICE
@@ -474,14 +543,20 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         }
     }
 
+    #endif
+
     func cancel(_ message: String? = nil) {
         guard operation != nil else { return }
         operation = nil
         task?.cancel()
         task = nil
         askConsent = false
+        #if PHRABIT_TABS_DEVICE_ONLY
+        verifying = false
+        #else
         recording = false
         recorder.cancel()
         if let message { emit("error", ["message": message]) } else { emit("cancelled") }
+        #endif
     }
 }

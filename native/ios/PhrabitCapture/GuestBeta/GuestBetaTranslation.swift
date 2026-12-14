@@ -85,6 +85,15 @@ final class GuestBetaTranslation {
         confirmation = GuestDeviceCheckFlow(provider: provider, keyStore: store, api: check, now: now)
     }
 
+    func verifyExistingKey() async throws {
+        guard !active else { throw GuestDeviceCheckError.busy }
+        active = true
+        defer { active = false }
+        try requireConsent()
+        try await confirmation.confirm(registeredOnly: true)
+        try requireConsent()
+    }
+
     func prepareWithoutAudio() async throws {
         guard !active else { throw GuestDeviceCheckError.busy }
         active = true

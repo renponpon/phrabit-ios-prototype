@@ -1,11 +1,29 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { assertTestFlightUploadAllowed, guestOwnerVoiceUnsignedSpec, offlineInternalVariant } from "./ios-testflight.mjs";
+import { assertTestFlightUploadAllowed, guestOwnerVoiceUnsignedSpec, offlineInternalVariant, verificationUnsignedSpec } from "./ios-testflight.mjs";
 
 const read = file => readFileSync(new URL("../native/ios/PhrabitCapture/" + file, import.meta.url), "utf8");
 const origin = "https://phrabit-ios-enrollment-preview-123456789-renponpons-projects.vercel.app";
 const deviceEnvironment = 'com.apple.developer.devicecheck.appattest-environment';
+
+test("device-only tabs omit recording, reject unapproved hosts and use registered keys only", () => {
+  const { targets } = verificationUnsignedSpec();
+  const app = targets.PhrabitCapture;
+  assert.equal(app.info.properties.PhrabitVerifyExistingKeyOnly, true);
+  assert.deepEqual(app.sources, ["App/PrivacyInfo.xcprivacy"]);
+  assert.equal(app.settings.configs.Release.EXCLUDED_SOURCE_FILE_NAMES, "AudioRecorder.swift CaptureM4AEncoder.swift");
+  for (const target of Object.values(targets)) {
+    assert.equal(target.settings.configs.Release.SWIFT_ACTIVE_COMPILATION_CONDITIONS, "$(inherited) PHRABIT_TABS_DEVICE_ONLY");
+  }
+  assert.throws(() => offlineInternalVariant({
+    IOS_OFFLINE_INTERNAL_VARIANT: "guest-owner-voice", IOS_GUEST_NO_AUTO_DISTRIBUTION: "true",
+    IOS_OWNER_TABS_ORIGIN: app.info.properties.PhrabitTabsOrigin,
+    IOS_GUEST_OWNER_VOICE_ORIGIN: app.info.properties.PhrabitGuestAPIOrigin,
+  }), /isolated enrollment/);
+  assert.match(read("GuestBeta/GuestTabsConfiguration.swift"), /#if PHRABIT_TABS_DEVICE_ONLY\s+guard path == "\/api\/ios\/guest\/device-check"/);
+  assert.match(read("GuestBeta/GuestTabsApp.swift"), /try await client\.verifyExistingKey\(\)/);
+});
 
 test("owner tabs keep the existing identity, separate voice route, sign-in callback and private trial", () => {
   const spec = guestOwnerVoiceUnsignedSpec(true);
