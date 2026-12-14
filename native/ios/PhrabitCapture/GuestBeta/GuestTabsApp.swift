@@ -147,12 +147,25 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private var pageID = UUID()
     private var loggingIn = false
     #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+    private let betaStore = KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe)
+    private let consentKey = "phrabit.tabs.beta.audio-consent-v1"
+    private var consent: Bool {
+        guard let config, let key = try? betaStore.read(),
+              let marker = try? config.betaConsentMarker(for: key) else { return false }
+        return UserDefaults.standard.data(forKey: consentKey) == marker
+    }
     private var explanationUntil: TimeInterval = 0
     private var explanationID: UUID?
     private var explanationAvailable: Bool {
-        guard active, !loggingIn, operation == nil, config?.permits(web?.url) == true,
+        guard active, !loggingIn, operation == nil, consent, config?.permits(web?.url) == true,
               let path = web?.url?.path else { return false }
         return ["", "/", "/add", "/library"].contains(path)
+    }
+    #else
+    private let consentKey = "phrabit.tabs.audio-consent-v1"
+    private var consent: Bool {
+        guard let config else { return false }
+        return UserDefaults.standard.string(forKey: consentKey) == config.api.absoluteString
     }
     #endif
     #if PHRABIT_GUEST_OWNER_VOICE
@@ -174,11 +187,6 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         }
     }
     #endif
-    private let consentKey = "phrabit.tabs.audio-consent-v1"
-    private var consent: Bool {
-        guard let config else { return false }
-        return UserDefaults.standard.string(forKey: consentKey) == config.api.absoluteString
-    }
 
     override init() {
         super.init()
@@ -325,8 +333,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             explanationID = identifier
             Task {
                 defer { if explanationID == identifier { explanationID = nil } }
-                let client = GuestBetaTranslation(provider: AppleGuestAttest(),
-                                                  store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+                let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
                                                   consent: { [weak self] in
                     self?.explanationID == identifier && self?.explanationAvailable == true
                 }, exchange: config.exchange)
@@ -493,15 +500,15 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         start()
         #else
         task = Task {
-            let client = GuestBetaTranslation(provider: AppleGuestAttest(),
-                                              store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+            let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
                                               consent: { [weak self] in
                 self?.operation == identifier && self?.onTranslationTab == true
             }, exchange: config.exchange)
             do {
-                try await client.prepareWithoutAudio()
+                let key = try await client.prepareWithoutAudio()
                 guard operation == identifier, onTranslationTab, !Task.isCancelled else { return }
-                UserDefaults.standard.set(config.api.absoluteString, forKey: consentKey)
+                let marker = try config.betaConsentMarker(for: key)
+                UserDefaults.standard.set(marker, forKey: consentKey)
                 task = nil
                 if record && active {
                     start()
@@ -512,7 +519,9 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 }
             } catch {
                 guard operation == identifier else { return }
-                if error is URLError {
+                if case GuestDeviceCheckError.unsupportedKeyState = error {
+                    cancel("登録済みの端末キーを確認できません。新規登録・録音はしていません。アプリは削除しないでください。")
+                } else if error is URLError {
                     cancel("通信が途切れました。接続を確認してもう一度お試しください。録音はしていません。")
                 } else {
                     cancel("端末を確認できませんでした。アプリは削除しないでください。録音はしていません。")
@@ -538,7 +547,13 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     }
 
     private func stop() {
-        guard let identifier = operation, let config, let target, recording, consent else { return }
+        guard let identifier = operation, let config, let target, recording else { return }
+        guard consent else {
+            #if !PHRABIT_GUEST_OWNER_VOICE
+            cancel()
+            #endif
+            return
+        }
         recording = false
         let data: Data
         do {
@@ -575,8 +590,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 if operation == identifier { cancel("音声翻訳を完了できませんでした。再送せず試験枠を確認してください。") }
             }
             #else
-            let client = GuestBetaTranslation(provider: AppleGuestAttest(),
-                                              store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+            let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
                                               consent: { [weak self] in
                 self?.operation == identifier && self?.consent == true && self?.onTranslationTab == true
             }, exchange: config.exchange)

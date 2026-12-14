@@ -1,9 +1,11 @@
+import CryptoKit
 import Foundation
 
 struct GuestTabsConfiguration {
     let web: URL
     let api: URL
     let auth: URL
+    private let build: String?
 
     init?(settings: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
         func origin(_ key: String, suffix: String) -> URL? {
@@ -29,6 +31,15 @@ struct GuestTabsConfiguration {
         self.web = web
         self.api = api
         self.auth = auth
+        build = settings["CFBundleVersion"] as? String
+    }
+
+    func betaConsentMarker(for key: GuestAttestKey) throws -> Data {
+        guard let build, !build.isEmpty, key.phase == .registered else {
+            throw GuestDeviceCheckError.unsupportedKeyState
+        }
+        let scope = ["phrabit-beta-audio-consent-v1", web.absoluteString, api.absoluteString, build, try key.fingerprint()]
+        return Data(SHA256.hash(data: Data(scope.joined(separator: "\n").utf8)))
     }
 
     func permits(_ url: URL?) -> Bool {

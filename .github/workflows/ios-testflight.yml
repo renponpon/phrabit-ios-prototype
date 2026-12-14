@@ -56,7 +56,7 @@ on:
         required: false
         default: false
       offline_internal_variant:
-        description: オフライン試作または録音なしの接続・端末確認の内部提出
+        description: 内部版を選択（guest-beta は通常βの署名・検査のみ。提出には別途確認が必要）
         type: choice
         required: false
         default: 'none'
@@ -71,8 +71,13 @@ on:
           - guest-audio-probe
           - guest-first-enrollment
           - guest-owner-voice
+          - guest-beta
+      confirm_beta_upload:
+        description: 通常βを本人限定でAppleへ内部提出する承認済み（guest-beta のみ）
+        type: boolean
+        default: false
       owner_tabs_preview_origin:
-        description: 本人の3タブ検証版だけの専用Web Preview（コードを含まないオリジン）
+        description: 本人の3タブ用Webオリジン（通常β・既存キー確認版は固定の検証先のみ）
         type: string
         required: false
         default: ''
@@ -81,7 +86,7 @@ on:
         type: boolean
         default: false
       owner_voice_preview_origin:
-        description: 本人限定・ゲスト音声の専用Previewオリジン（検証コードや秘密値は入れない）
+        description: 本人用APIオリジン（通常β・既存キー確認版は固定の検証先のみ。秘密値不可）
         type: string
         required: false
         default: ''
@@ -110,13 +115,17 @@ concurrency:
 
 jobs:
   distribute:
-    if: ${{ github.ref == 'refs/heads/main' && inputs.confirm_internal_only && inputs.confirm_guest_no_auto_distribution == contains(fromJSON('["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"]'), inputs.offline_internal_variant) }}
-    runs-on: ${{ inputs.sdk27_device_only && 'xcode-27' || 'macos-26-intel' }}
+    if: >-
+      ${{ github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && inputs.confirm_internal_only && inputs.confirm_guest_no_auto_distribution == contains(fromJSON('["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice","guest-beta"]'), inputs.offline_internal_variant)
+      && (!inputs.sdk27_device_only || inputs.offline_internal_variant == 'guest-owner-voice')
+      && (!inputs.confirm_beta_upload || inputs.offline_internal_variant == 'guest-beta') }}
+    runs-on: ${{ (inputs.sdk27_device_only || inputs.offline_internal_variant == 'guest-beta') && 'xcode-27' || 'macos-26-intel' }}
     timeout-minutes: 20
     environment: ios-testflight
     env:
-      DEVELOPER_DIR: ${{ inputs.sdk27_device_only && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.2.app/Contents/Developer' }}
+      DEVELOPER_DIR: ${{ (inputs.sdk27_device_only || inputs.offline_internal_variant == 'guest-beta') && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.2.app/Contents/Developer' }}
       IOS_SDK27_DEVICE_ONLY: ${{ inputs.sdk27_device_only }}
+      IOS_CONFIRM_BETA_UPLOAD: ${{ inputs.confirm_beta_upload }}
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
     steps:
       - name: Check approved commit before checkout
@@ -132,8 +141,20 @@ jobs:
           node scripts/check-ios-prototype.mjs
           node --test scripts/ios-public-export-policy.test.mjs scripts/ios-testflight.test.mjs
       - name: Check the owner voice prototype has no login or unarmed upload
-        if: ${{ inputs.offline_internal_variant == 'guest-owner-voice' }}
+        if: ${{ inputs.offline_internal_variant == 'guest-owner-voice' || inputs.offline_internal_variant == 'guest-beta' }}
         run: node --test scripts/ios-guest-owner-voice.test.mjs
+      - name: Verify beta device and explanation signatures with fixtures only
+        if: ${{ inputs.offline_internal_variant == 'guest-beta' }}
+        working-directory: native/ios/PhrabitCapture
+        run: |
+          set -euo pipefail
+          swift test --package-path GuestAttest --scratch-path "$RUNNER_TEMP/attest-tests"
+          xcrun swiftc -parse-as-library \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift \
+            GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift \
+            GuestBeta/GuestBetaTranslation.swift GuestBeta/GuestTabsConfiguration.swift \
+            ../../../scripts/test-ios-guest-beta.swift -o "$RUNNER_TEMP/verify-tabs-tests"
+          "$RUNNER_TEMP/verify-tabs-tests"
       - name: Test the capture prototype core
         if: ${{ !contains(fromJSON('["guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment"]'), inputs.offline_internal_variant) }}
         run: swift test --package-path native/ios/PhrabitCapture/Core
@@ -166,7 +187,7 @@ jobs:
           IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           IOS_GUEST_OWNER_VOICE_ORIGIN: ${{ inputs.owner_voice_preview_origin }}
           IOS_OWNER_TABS_ORIGIN: ${{ inputs.owner_tabs_preview_origin }}
-          IOS_OWNER_TABS_REF: ${{ inputs.offline_internal_variant == 'guest-owner-voice' && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
+          IOS_OWNER_TABS_REF: ${{ (inputs.offline_internal_variant == 'guest-owner-voice' || inputs.offline_internal_variant == 'guest-beta') && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           IOS_PREVIEW_PROJECT_REF: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           IOS_PREVIEW_PUBLISHABLE_KEY: ${{ inputs.offline_internal_variant == 'none' && secrets.IOS_PREVIEW_PUBLISHABLE_KEY || '' }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -195,7 +216,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: node scripts/ios-testflight.mjs upload-audio-pilot
       - name: Submit the inspected offline build for internal testing only
-        if: ${{ inputs.offline_internal_variant == 'startup-timing' || inputs.offline_internal_variant == 'translation-home' || (contains(fromJSON('["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"]'), inputs.offline_internal_variant) && inputs.confirm_guest_no_auto_distribution) }}
+        if: ${{ inputs.offline_internal_variant == 'startup-timing' || inputs.offline_internal_variant == 'translation-home' || (contains(fromJSON('["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"]'), inputs.offline_internal_variant) && inputs.confirm_guest_no_auto_distribution) || (inputs.offline_internal_variant == 'guest-beta' && inputs.confirm_guest_no_auto_distribution && inputs.confirm_beta_upload) }}
         env:
           IOS_OFFLINE_INTERNAL_VARIANT: ${{ inputs.offline_internal_variant }}
           IOS_GUEST_NO_AUTO_DISTRIBUTION: ${{ inputs.confirm_guest_no_auto_distribution }}
@@ -203,7 +224,7 @@ jobs:
           IOS_ENROLLMENT_EXPORT_EXEMPT: ${{ inputs.confirm_enrollment_export_exempt }}
           IOS_GUEST_OWNER_VOICE_ORIGIN: ${{ inputs.owner_voice_preview_origin }}
           IOS_OWNER_TABS_ORIGIN: ${{ inputs.owner_tabs_preview_origin }}
-          IOS_OWNER_TABS_REF: ${{ inputs.offline_internal_variant == 'guest-owner-voice' && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
+          IOS_OWNER_TABS_REF: ${{ (inputs.offline_internal_variant == 'guest-owner-voice' || inputs.offline_internal_variant == 'guest-beta') && inputs.owner_tabs_preview_origin != '' && secrets.IOS_PREVIEW_PROJECT_REF || '' }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

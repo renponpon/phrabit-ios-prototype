@@ -129,7 +129,7 @@ const checks = [
     const otherSpecs = readdirSync(prototypeRoot).filter(file => file.endsWith(".yml") && file !== "guest-device-in-app.yml");
     const distribution = readFileSync(path.join(root, ".github/workflows/ios-testflight.yml"), "utf8");
     assert.doesNotMatch(otherSpecs.map(read).join("\n"), /GuestDeviceInApp|guest-device-in-app/i);
-    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\)/);
+    assert.match(distribution, /confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice","guest-beta"\]'\), inputs\.offline_internal_variant\)/);
     assert.match(distribution, /if: \$\{\{ inputs\.offline_internal_variant == 'guest-device-in-app' \}\}\s+run: node --test scripts\/ios-guest-device-in-app.test.mjs/);
     const unsignedDevice = readFileSync(path.join(root, ".github/workflows/ios-guest-device-check.yml"), "utf8");
     assert.match(unsignedDevice, /guestDeviceInAppUnsignedReleaseSpec[\s\S]*?-configuration Release[\s\S]*?CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);

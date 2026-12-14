@@ -3,14 +3,24 @@ import Foundation
 @main
 @MainActor
 struct GuestBetaTest {
-    static func checkTabs() {
+    static func checkTabs() throws {
         precondition(GuestTabsConfiguration(settings: [:]) == nil)
         let settings = [
+            "CFBundleVersion": "41.1",
             "PhrabitTabsOrigin": "https://phrabit-fixture-beta-web.vercel.app",
             "PhrabitGuestAPIOrigin": "https://phrabit-fixture-beta-voice.vercel.app",
             "PhrabitTabsAuthOrigin": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co"
         ]
         guard let config = GuestTabsConfiguration(settings: settings) else { fatalError("fixture") }
+        let key = GuestAttestKey(identifier: Data(repeating: 0xcd, count: 32).base64EncodedString(), phase: .registered)
+        let marker = try config.betaConsentMarker(for: key)
+        let otherKey = GuestAttestKey(identifier: Data(repeating: 0xab, count: 32).base64EncodedString(), phase: .registered)
+        let otherMarker = try config.betaConsentMarker(for: otherKey)
+        var previous = settings
+        previous["CFBundleVersion"] = "40.1"
+        let previousMarker = try GuestTabsConfiguration(settings: previous)?.betaConsentMarker(for: key)
+        precondition(marker != Data(config.api.absoluteString.utf8) && marker != otherMarker)
+        precondition(previousMarker != nil && marker != previousMarker)
         precondition(config.permits(config.web.appendingPathComponent("library")))
         precondition(!config.permits(config.api))
         precondition(!config.permits(URL(string: "https://tabs-fixture.vercel.app.other.invalid")))
@@ -30,7 +40,7 @@ struct GuestBetaTest {
     }
 
     static func main() async throws {
-        checkTabs()
+        try checkTabs()
         let store = MemoryKey()
         let provider = SyntheticAttest()
         let nonce = String(repeating: "ab", count: 32)
@@ -43,12 +53,15 @@ struct GuestBetaTest {
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(60))
         let audio = Data([1, 2, 3])
         var allowed = true
+        var exchanges = 0
+        var loseKeyDuringConfirmation = false
         var uploads = 0
         var registrations = 0
         var confirmations = 0
         var revoke = false
         var challengeError: String?
         let client = GuestBetaTranslation(provider: provider, store: store, now: { now }, consent: { allowed }) { path, headers, body in
+            exchanges += 1
             precondition(headers["X-Phrabit-Voice-Ticket"] == nil)
             switch path {
             case "/api/ios/guest/challenge":
@@ -78,6 +91,7 @@ struct GuestBetaTest {
                 }
                 precondition(payload["proof"] != nil && payload["challengeId"] != nil)
                 confirmations += 1
+                if loseKeyDuringConfirmation { store.key = nil }
                 return .init(status: 200, body: Data(#"{"status":"verified"}"#.utf8))
             case "/api/ios/guest/capture":
                 uploads += 1
@@ -104,17 +118,36 @@ struct GuestBetaTest {
                 preconditionFailure("Expected registered key only")
             } catch GuestDeviceCheckError.unsupportedKeyState {}
             do {
+                _ = try await client.prepareWithoutAudio()
+                preconditionFailure("Beta setup must not enroll or promote a key")
+            } catch GuestDeviceCheckError.unsupportedKeyState {}
+            do {
+                _ = try await client.submitStoppedRecording(audio, milliseconds: 1000, target: .chinese, sessionID: UUID())
+                preconditionFailure("Submission must not enroll or promote a key")
+            } catch GuestDeviceCheckError.unsupportedKeyState {}
+            do {
                 _ = try await client.explanationProof(accountId: accountId, body: phraseBody)
                 preconditionFailure("Explanation must not enroll a device")
             } catch GuestDeviceCheckError.unsupportedKeyState {}
-            precondition(store.key == original && provider.created == 0 && registrations == 0 && confirmations == 0)
+            precondition(store.key == original && provider.created == 0 && exchanges == 0)
         }
         store.key = nil
-        try await client.prepareWithoutAudio()
-        let registered = store.key
-        try await client.verifyExistingKey()
-        precondition(registered != nil && store.key == registered)
+        let registered = try await client.prepareWithoutAudio(allowEnrollment: true)
+        precondition(registered.phase == .registered && registrations == 1 && confirmations == 1)
+        let beforeSetup = exchanges
+        let confirmed = try await client.prepareWithoutAudio()
+        precondition(exchanges == beforeSetup + 2 && confirmed == registered && store.key == registered)
         precondition(uploads == 0 && registrations == 1 && confirmations == 2 && provider.created == 1)
+        let beforeCancel = exchanges
+        let cancelled = Task { @MainActor in
+            try await client.submitStoppedRecording(audio, milliseconds: 1000, target: .chinese, sessionID: UUID())
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("Cancelled recording must not request a challenge")
+        } catch is CancellationError {}
+        precondition(exchanges == beforeCancel)
         checkingExplanation = true
         for invalid in ["{}", #"{"audio":"AA=="}"#, String(repeating: "x", count: 24577)] {
             do {
@@ -160,6 +193,22 @@ struct GuestBetaTest {
             fatalError("Must not upload after withdrawal")
         } catch is CancellationError {}
         precondition(uploads == 1 && registrations == 1 && provider.created == 1)
+        revoke = false
+        allowed = true
+        provider.onAssertion = { store.key = nil }
+        do {
+            _ = try await client.submitStoppedRecording(audio, milliseconds: 1000, target: .chinese, sessionID: UUID())
+            preconditionFailure("Key disappeared while signing")
+        } catch GuestDeviceCheckError.unsupportedKeyState {}
+        precondition(store.key == nil && uploads == 1)
+        provider.onAssertion = nil
+        store.key = registered
+        loseKeyDuringConfirmation = true
+        do {
+            _ = try await client.prepareWithoutAudio()
+            preconditionFailure("Setup must not succeed after key loss")
+        } catch GuestDeviceCheckError.unsupportedKeyState {}
+        precondition(store.key == nil && uploads == 1 && registrations == 1 && provider.created == 1)
     }
 }
 
@@ -181,6 +230,7 @@ private final class MemoryKey: GuestAttestKeyStore {
 private final class SyntheticAttest: GuestAttestProvider {
     let isSupported = true
     var created = 0
+    var onAssertion: (() -> Void)?
     var lastDigest: String?
     func generateKey() async throws -> String {
         created += 1
@@ -188,6 +238,7 @@ private final class SyntheticAttest: GuestAttestProvider {
     }
     func attestKey(_ identifier: String, clientDataHash: Data) async throws -> Data { Data([1]) }
     func generateAssertion(_ identifier: String, clientDataHash: Data) async throws -> Data {
+        onAssertion?()
         lastDigest = clientDataHash.map { String(format: "%02x", $0) }.joined()
         return Data([2])
     }

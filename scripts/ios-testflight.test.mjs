@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkBuildToolchain } from './ios-testflight.mjs';
+import { checkBetaBinary, checkBuildToolchain, checkOfflineFlags, ownerTabsSettings } from './ios-testflight.mjs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { approvedPreviewProjectDigest, assertDistributionProfileAppAttestProduction, assertGuestConnectionBundle, assertGuestDeviceInAppBundle, assertGuestDeviceProbeBundle, assertTestFlightUploadAllowed, audioPilotMode, classifyCommandFailure, dependencyRevisions, distributionSpec, guestConnectionDistributionSpec, guestDeviceInAppDistributionSpec, guestDeviceInAppUnsignedReleaseSpec, guestDeviceProbeDistributionSpec, guestUnsignedSpec, inspectEncryptionEvidence, offlineInternalVariant, previewAuthPrivacyCategories, previewAuthSettings, targetSettingsArguments, validateExecution } from './ios-testflight.mjs';
@@ -125,20 +126,110 @@ test('distribution workflow stays manually gated and separate from unsigned CI',
   assert.match(workflow, /default: false/);
   assert.match(workflow, /if: \$\{\{ always\(\) \}\}/);
   assert.match(workflow, /persist-credentials: false/);
-  assert.ok(workflow.includes("runs-on: ${{ inputs.sdk27_device_only && 'xcode-27' || 'macos-26-intel' }}"));
+  const sdk27 = "(inputs.sdk27_device_only || inputs.offline_internal_variant == 'guest-beta')";
+  assert.ok(workflow.includes("runs-on: ${{ " + sdk27 + " && 'xcode-27' || 'macos-26-intel' }}"));
   assert.ok(workflow.includes("IOS_SDK27_DEVICE_ONLY: ${{ inputs.sdk27_device_only }}"));
-  assert.ok(workflow.includes("inputs.sdk27_device_only && '/Applications/Xcode_27.2.app/Contents/Developer'"));
+  assert.ok(workflow.includes(sdk27 + " && '/Applications/Xcode_27.2.app/Contents/Developer'"));
+  assert.match(workflow, /confirm_beta_upload:\s+description:[^\r\n]+\s+type: boolean\s+default: false/);
+  assert.ok(workflow.includes("(!inputs.sdk27_device_only || inputs.offline_internal_variant == 'guest-owner-voice')"));
+  assert.ok(workflow.includes("(!inputs.confirm_beta_upload || inputs.offline_internal_variant == 'guest-beta')"));
+  assert.ok(workflow.includes("IOS_CONFIRM_BETA_UPLOAD: ${{ inputs.confirm_beta_upload }}"));
+  assert.ok(workflow.includes('scripts/test-ios-guest-beta.swift'));
   assert.doesNotMatch(workflow, /^\s+(push|pull_request|schedule):/m);
   assert.doesNotMatch(workflow, /upload-artifact|actions\/cache|allowProvisioningUpdates/);
 });
 
-test('only the non-recording existing-key variant can sign with the pinned SDK 27 toolchain', () => {
+test('only device verification and the separate beta may sign with the pinned SDK 27 toolchain', () => {
   checkBuildToolchain(true, true, 'Xcode 27.2\nBuild version 27B52\n', '27.2\n');
   checkBuildToolchain(false, false, 'Xcode 26.2', '26.2');
   assert.throws(() => checkBuildToolchain(true, false, 'Xcode 26.2', '26.2'));
   assert.throws(() => checkBuildToolchain(false, true, 'Xcode 27.2', '27.2'));
   assert.throws(() => checkBuildToolchain(true, true, 'Xcode 26.2', '27.2'));
   assert.throws(() => checkBuildToolchain(true, true, 'Xcode 27.2', '26.2'));
+  checkBuildToolchain(false, false, 'Xcode 27.2', '27.2', true);
+  assert.throws(() => checkBuildToolchain(true, true, 'Xcode 27.2', '27.2', true));
+  assert.throws(() => checkBuildToolchain(false, true, 'Xcode 27.2', '27.2', true));
+  assert.throws(() => checkBuildToolchain(false, false, 'Xcode 26.2', '27.2', true));
+  assert.throws(() => checkBuildToolchain(false, false, 'Xcode 27.2', '27.1', true));
+  assert.throws(() => checkBuildToolchain(false, false, 'Xcode 27.2', '27.2'));
+});
+
+test('beta signing requires the fixed verification pair and isolated auth, never a pattern match or a fallback', context => {
+  const web = 'https://phrabit-fixture-beta-web.vercel.app';
+  const api = web.replace('-web.', '-voice.');
+  const reference = 'abcdefghijklmnopqrst';
+  const mode = { IOS_OFFLINE_INTERNAL_VARIANT: 'guest-beta', IOS_GUEST_NO_AUTO_DISTRIBUTION: 'true',
+    IOS_OWNER_TABS_ORIGIN: web, IOS_GUEST_OWNER_VOICE_ORIGIN: api, IOS_OWNER_TABS_REF: reference };
+  assert.throws(() => offlineInternalVariant(mode), /fixed verification/);
+  assert.throws(() => offlineInternalVariant({ IOS_OFFLINE_INTERNAL_VARIANT: 'guest-beta' }), /fixed verification/);
+  assert.throws(() => offlineInternalVariant({ IOS_CONFIRM_BETA_UPLOAD: 'true' }), /exclusive/);
+
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const fixturePins = new Map([
+    [hash(web + '\n' + api), '3a0edb2adb32498b47a8f2a45f320a2fdf4a9e0cf793f74e1e712f1b3a0376da'],
+    [hash(reference), approvedPreviewProjectDigest]
+  ]);
+  const prototype = Object.getPrototypeOf(createHash('sha256'));
+  const digest = prototype.digest;
+  context.mock.method(prototype, 'digest', function (format) {
+    const actual = digest.call(this, format);
+    return fixturePins.get(actual) ?? actual;
+  });
+  assert.equal(offlineInternalVariant(mode), 'guest-beta');
+  assert.equal(offlineInternalVariant({ ...mode, IOS_CONFIRM_BETA_UPLOAD: 'true' }), 'guest-beta');
+  for (const invalid of [
+    { IOS_OWNER_TABS_ORIGIN: web + '/' }, { IOS_GUEST_OWNER_VOICE_ORIGIN: api + '?x=1' },
+    { IOS_OWNER_TABS_REF: '' }, { IOS_OWNER_TABS_REF: reference.replace('a', 'b') },
+    { IOS_GUEST_NO_AUTO_DISTRIBUTION: 'false' }, { IOS_SDK27_DEVICE_ONLY: 'true' },
+    { IOS_PREVIEW_AUTH_ONLY: 'true' }, { IOS_PREVIEW_PUBLISHABLE_KEY: 'unexpected' },
+    { IOS_ENROLLMENT_EXPORT_EXEMPT: 'true' }, archivePilot
+  ]) assert.throws(() => offlineInternalVariant({ ...mode, ...invalid }));
+  const device = ownerTabsSettings({ ...mode, IOS_OFFLINE_INTERNAL_VARIANT: 'guest-owner-voice' });
+  assert.equal(device.deviceOnly, true);
+  const signing = tabs => distributionSpec('TESTTEAM01', appUuid, controlUuid, '41.1', undefined, 'guest-beta', 'none', api, tabs);
+  assert.throws(() => signing(device));
+  assert.throws(() => signing({ web, auth: 'https://auth-fixture.invalid' }));
+  const spec = signing(ownerTabsSettings(mode));
+  assert.deepEqual(spec.include, ['guest-tabs.yml']);
+  const { PhrabitCapture: app, PhrabitCaptureControl: control } = spec.targets;
+  assert.deepEqual(app.sources, ['App/PrivacyInfo.xcprivacy']);
+  assert.equal(app.info.properties.PhrabitTabsOrigin, web);
+  assert.equal(app.info.properties.PhrabitGuestAPIOrigin, api);
+  assert.equal(app.info.properties.PhrabitTabsAuthOrigin, 'https://' + reference + '.supabase.co');
+  assert.doesNotMatch(JSON.stringify(control), /https:|PhrabitTabsOrigin|PhrabitGuestAPIOrigin/);
+  assert.doesNotMatch(JSON.stringify(spec), /GuestOwnerVoice|PhrabitVerifyExistingKeyOnly|EXCLUDED_SOURCE|PHRABIT_|PhrabitPreviewAuthOnly/);
+  for (const [target, uuid] of [[app, appUuid], [control, controlUuid]]) {
+    assert.equal(target.info.properties.PhrabitGuestBeta, true);
+    assert.equal(target.settings.base.CODE_SIGN_STYLE, 'Manual');
+    assert.equal(target.settings.base.PROVISIONING_PROFILE_SPECIFIER, uuid);
+  }
+});
+
+test('beta requires default tabs, capture and explanation with no legacy voice ticket', () => {
+  checkOfflineFlags([], 'guest-beta', false);
+  for (const flag of ['PHRABIT_TABS_DEVICE_ONLY', 'PHRABIT_GUEST_OWNER_VOICE', 'PHRABIT_LOCAL_LIVE_AUDIO', 'PHRABIT_OFFLINE_GUEST_TESTFLIGHT']) {
+    assert.throws(() => checkOfflineFlags([flag], 'guest-beta', false));
+  }
+  assert.throws(() => checkOfflineFlags([], 'guest-beta', true));
+  const explanation = 'phrabit-ios-guest-explanation-v1';
+  const capture = '/api/ios/guest/capture';
+  checkBetaBinary(Buffer.from(explanation + capture));
+  for (const invalid of [explanation, capture, explanation + capture + 'X-Phrabit-Voice-Ticket']) {
+    assert.throws(() => checkBetaBinary(Buffer.from(invalid)));
+  }
+});
+
+test('beta upload needs separate approval and both completed inspections for this variant', () => {
+  const ready = { offlineInternalVariant: 'guest-beta', audioPilotMode: null, audioPilotVariant: 'none',
+    previewAuthOnly: false, offlineInspectionPassed: true, betaInspectionPassed: true, betaUploadApproved: true };
+  assertTestFlightUploadAllowed(ready, 'none', 'guest-beta');
+  for (const invalid of [{ betaUploadApproved: false }, { betaInspectionPassed: false, ownerVoiceInspectionPassed: true },
+    { offlineInspectionPassed: false }, { offlineInternalVariant: 'guest-owner-voice' }, { previewAuthOnly: true }]) {
+    assert.throws(() => assertTestFlightUploadAllowed({ ...ready, ...invalid }, 'none', 'guest-beta'));
+  }
+  assert.throws(() => assertTestFlightUploadAllowed(ready, 'none', 'guest-owner-voice'));
+  assert.throws(() => assertTestFlightUploadAllowed(ready, 'none'));
+  assert.throws(() => assertTestFlightUploadAllowed(ready, 'legacy'));
 });
 
 test('SDK 27 unsigned device verification and beta builds are isolated and mutually exclusive', () => {
@@ -423,8 +514,8 @@ test('offline submissions require the inspected exact variant and are isolated f
   const workflow = readFileSync(new URL('../.github/workflows/ios-testflight.yml', import.meta.url), 'utf8');
   assert.match(workflow, /offline_internal_variant:\s+description:[^\r\n]+\s+type: choice\s+required: false\s+default: 'none'\s+options:\s+- 'none'\s+- startup-timing\s+- translation-home\s+- guest-home/);
   assert.match(workflow, /confirm_guest_no_auto_distribution:\s+description:[^\r\n]+\s+type: boolean\s+required: false\s+default: false/);
-  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_internal_only && inputs\.confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\)/);
-  assert.match(workflow, /name: Submit the inspected offline build for internal testing only\s+if: \$\{\{ inputs\.offline_internal_variant == 'startup-timing' \|\| inputs\.offline_internal_variant == 'translation-home' \|\| \(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\) \}\}\s+env:\s+IOS_OFFLINE_INTERNAL_VARIANT:[^\r\n]+\s+IOS_GUEST_NO_AUTO_DISTRIBUTION:[^\r\n]+[\s\S]*?run: node scripts\/ios-testflight\.mjs upload-offline/);
+  assert.match(workflow, /github\.ref == 'refs\/heads\/main' && inputs\.confirm_internal_only && inputs\.confirm_guest_no_auto_distribution == contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice","guest-beta"\]'\), inputs\.offline_internal_variant\)/);
+  assert.match(workflow, /name: Submit the inspected offline build for internal testing only\s+if: \$\{\{ inputs\.offline_internal_variant == 'startup-timing' \|\| inputs\.offline_internal_variant == 'translation-home' \|\| \(contains\(fromJSON\('\["guest-home","guest-connection","guest-device-probe","guest-device-in-app","guest-audio-probe","guest-first-enrollment","guest-owner-voice"\]'\), inputs\.offline_internal_variant\) && inputs\.confirm_guest_no_auto_distribution\) \|\| \(inputs\.offline_internal_variant == 'guest-beta' && inputs\.confirm_guest_no_auto_distribution && inputs\.confirm_beta_upload\) \}\}\s+env:\s+IOS_OFFLINE_INTERNAL_VARIANT:[^\r\n]+\s+IOS_GUEST_NO_AUTO_DISTRIBUTION:[^\r\n]+[\s\S]*?run: node scripts\/ios-testflight\.mjs upload-offline/);
   for (const setting of ['IOS_PREVIEW_PROJECT_REF', 'IOS_PREVIEW_PUBLISHABLE_KEY']) {
     assert.ok(workflow.includes(`${setting}: \${{ inputs.offline_internal_variant == 'none' && secrets.${setting} || '' }}`));
   }

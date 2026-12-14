@@ -14,6 +14,7 @@ const translationHomePilotMarker = 'PhrabitPreviewTranslationHome';
 const audioPilotMicrophoneDescription = '本人限定の音声翻訳テストに使います。「停止して翻訳」を押したときだけ録音をOpenAIへ、認識した文章をGoogle Geminiへ送信します。';
 const offlineGuestVariant = 'guest-home';
 const ownerVoiceVariant = 'guest-owner-voice';
+const betaVariant = 'guest-beta';
 const ownerVoiceOriginKey = 'PhrabitGuestOwnerVoiceOrigin';
 const connectionVariant = 'guest-connection';
 const connectionTarget = 'PhrabitGuestConnection';
@@ -57,6 +58,10 @@ const offlineBuilds = new Map([
     marker: 'PhrabitOfflineGuestTestFlight',
     microphone: 'ログインなしの試作で録音を確認します。音声は端末外へ送信せず、録音の終了後に削除します。'
   }],
+  [betaVariant, {
+    marker: 'PhrabitGuestBeta',
+    microphone: '翻訳したい一言を録音します。「停止して翻訳」を押したときだけ、翻訳のために音声を送信します。'
+  }],
   [ownerVoiceVariant, {
     flag: 'PHRABIT_GUEST_OWNER_VOICE',
     marker: 'PhrabitGuestOwnerVoiceOnly',
@@ -76,7 +81,11 @@ export function checkOfflineFlags(conditions, variantName, deviceOnly) {
   const selected = offlineBuild(variantName);
   if (deviceOnly) assert.equal(variantName, ownerVoiceVariant, 'Device verification requires the owner tabs build');
   assert.equal(conditions.includes(verificationFlag), deviceOnly, 'Device verification flag must match both targets');
+  if (variantName === betaVariant) {
+    assert.ok(!conditions.some(flag => flag.startsWith('PHRABIT_')), 'Beta must use the default tabs configuration');
+  }
   for (const variant of offlineBuilds.values()) {
+    if (!variant.flag) continue;
     assert.equal(conditions.includes(variant.flag), !deviceOnly && variant === selected, 'Offline flags must match both targets');
   }
 }
@@ -106,6 +115,8 @@ function assertAudioPilotVariant(variant, active) {
 
 export function offlineInternalVariant(environment) {
   const variant = environment.IOS_OFFLINE_INTERNAL_VARIANT ?? 'none';
+  const betaUpload = environment.IOS_CONFIRM_BETA_UPLOAD ?? 'false';
+  assert.ok(betaUpload === 'false' || (variant === betaVariant && betaUpload === 'true'), 'Beta upload approval is exclusive to the beta');
   const tabs = ownerTabsSettings(environment);
   const enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN ?? '';
   if (variant === firstEnrollmentVariant) {
@@ -115,12 +126,14 @@ export function offlineInternalVariant(environment) {
   }
   enrollmentExportExempt(environment);
   const ownerOrigin = environment.IOS_GUEST_OWNER_VOICE_ORIGIN ?? '';
-  if (variant === ownerVoiceVariant) {
+  if (variant === betaVariant) {
+    assert.equal(environment.IOS_SDK27_DEVICE_ONLY ?? 'false', 'false', 'Beta excludes device-only verification');
+  } else if (variant === ownerVoiceVariant) {
     if (!tabs?.deviceOnly) assertFirstEnrollmentOrigin(ownerOrigin);
   }
   else assert.equal(ownerOrigin, '', 'Only the owner voice trial may receive its Preview origin');
   assert.equal(environment.IOS_GUEST_NO_AUTO_DISTRIBUTION ?? 'false', String(variant === offlineGuestVariant ||
-    variant === ownerVoiceVariant || standaloneBuilds.has(variant)), 'Guest TestFlight requires its own automatic distribution check');
+    variant === ownerVoiceVariant || variant === betaVariant || standaloneBuilds.has(variant)), 'Guest TestFlight requires its own automatic distribution check');
   if (!standaloneBuilds.has(variant) && !offlineBuild(variant)) return variant;
   for (const other of ['IOS_PREVIEW_AUTH_ONLY', 'IOS_PREVIEW_CAPTURE_CHECK', 'IOS_PREVIEW_MOCK_RECORDING', 'IOS_PREVIEW_AUDIO_ACCESS_ONLY']) {
     assert.equal(environment[other] ?? 'false', 'false', 'Offline internal builds exclude Preview modes');
@@ -193,6 +206,10 @@ export function assertTestFlightUploadAllowed(state, requestedPilotVariant, requ
     if (requestedOfflineVariant === ownerVoiceVariant) {
       assert.equal(state.ownerVoiceInspectionPassed, true, 'Owner voice upload requires inspected app and control bundles');
     }
+    if (requestedOfflineVariant === betaVariant) {
+      assert.equal(state.betaUploadApproved, true, 'Beta signing alone does not authorize upload');
+      assert.equal(state.betaInspectionPassed, true, 'Beta upload requires inspected app and control bundles');
+    }
     if (state.enrollmentExportExempt === true) {
       assert.equal(requestedOfflineVariant, firstEnrollmentVariant, 'Export approval is limited to the enrollment probe');
       assert.equal(state.enrollmentExportInspectionPassed, true, 'Export exemption requires the archive and IPA checks');
@@ -242,9 +259,21 @@ function verificationPair(web, api) {
     !web.includes('\n') && !api.includes('\n');
 }
 
+function assertBetaOrigins(tabs, api) {
+  assert.ok(tabs && !tabs.deviceOnly && verificationPair(tabs.web, api), 'Beta requires the fixed verification Web and API origins');
+  const reference = /^https:\/\/([a-z]{20})\.supabase\.co$/.exec(tabs.auth)?.[1];
+  assert.ok(reference && createHash('sha256').update(reference).digest('hex') === approvedPreviewProjectDigest,
+    'Beta requires the approved isolated auth project');
+}
+
 export function ownerTabsSettings(environment) {
   const web = environment.IOS_OWNER_TABS_ORIGIN ?? '';
   const reference = environment.IOS_OWNER_TABS_REF ?? '';
+  if (environment.IOS_OFFLINE_INTERNAL_VARIANT === betaVariant) {
+    const tabs = { web, auth: 'https://' + reference + '.supabase.co' };
+    assertBetaOrigins(tabs, environment.IOS_GUEST_OWNER_VOICE_ORIGIN);
+    return tabs;
+  }
   if (!web && !reference) return undefined;
   assert.equal(environment.IOS_OFFLINE_INTERNAL_VARIANT, ownerVoiceVariant);
   const deviceOnly = verificationPair(web, environment.IOS_GUEST_OWNER_VOICE_ORIGIN);
@@ -261,9 +290,8 @@ export function ownerTabsSettings(environment) {
 function checkOwnerTabs(info, state, appTarget) {
   const tabs = appTarget ? state.ownerTabs : undefined;
   assert.equal(info.PhrabitVerifyExistingKeyOnly, tabs?.deviceOnly);
-  assert.equal(info.PhrabitTabsOrigin, tabs?.web);
-  assert.equal(info.PhrabitTabsAuthOrigin, tabs?.auth);
-  assert.equal(info.PhrabitGuestAPIOrigin, tabs ? state.ownerVoiceOrigin : undefined);
+  assert.ok(info.PhrabitTabsOrigin === tabs?.web && info.PhrabitTabsAuthOrigin === tabs?.auth &&
+    info.PhrabitGuestAPIOrigin === (tabs ? state.ownerVoiceOrigin : undefined), 'Unexpected tabs configuration');
   assert.deepEqual(info.CFBundleURLTypes ?? [], tabs
     ? [{ CFBundleURLName: 'Phrabit authentication', CFBundleURLSchemes: ['com.phrabit.app'] }] : []);
 }
@@ -296,11 +324,14 @@ export function distributionSpec(teamId, appUuid, controlUuid, buildNumber, prev
   const diagnosticsMarker = diagnosticsOnly ? { PhrabitDiagnosticsOnly: true } : {};
   const offlineMarker = offline ? { [offline.marker]: true } : {};
   const ownerVoice = offlineVariant === ownerVoiceVariant;
-  if (ownerTabs?.deviceOnly) {
+  const beta = offlineVariant === betaVariant;
+  if (beta) {
+    assertBetaOrigins(ownerTabs, ownerVoiceOrigin);
+  } else if (ownerTabs?.deviceOnly) {
     assert.ok(ownerVoice && verificationPair(ownerTabs.web, ownerVoiceOrigin));
   } else if (ownerVoice) assertFirstEnrollmentOrigin(ownerVoiceOrigin);
   else assert.ok(!ownerVoiceOrigin, 'Unexpected owner voice settings');
-  if (ownerTabs) {
+  if (ownerTabs && !beta) {
     assert.ok(ownerVoice);
     if (!ownerTabs.deviceOnly) assertFirstEnrollmentOrigin(ownerTabs.web);
     assert.notEqual(ownerTabs.web, ownerVoiceOrigin);
@@ -308,13 +339,13 @@ export function distributionSpec(teamId, appUuid, controlUuid, buildNumber, prev
   const guestProperties = ownerTabs ? {
     PhrabitTabsOrigin: ownerTabs.web, PhrabitTabsAuthOrigin: ownerTabs.auth, PhrabitGuestAPIOrigin: ownerVoiceOrigin,
   } : offlineVariant === offlineGuestVariant || ownerVoice ? { 'CFBundleURLTypes:REPLACE': [] } : {};
-  const offlineConditions = offline ? { configs: { Release: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: `$(inherited) ${offline.flag}` } } } : {};
+  const offlineConditions = offline?.flag ? { configs: { Release: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: `$(inherited) ${offline.flag}` } } } : {};
   const spec = {
     include: [ownerTabs ? 'guest-tabs.yml' : 'project.yml'],
     settings: { base: signing },
     targets: {
       PhrabitCapture: {
-        ...(ownerVoice ? {
+        ...(beta ? { sources: ['App/PrivacyInfo.xcprivacy'] } : ownerVoice ? {
           sources: ownerTabs ? ['App/GuestOwnerVoiceClient.swift', 'App/PrivacyInfo.xcprivacy'] : [
             'GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift',
             'GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift',
@@ -366,9 +397,10 @@ export function verificationUnsignedSpec() {
   return spec;
 }
 
-export function checkBuildToolchain(deviceOnly, sdk27Requested, xcode, sdk) {
-  assert.equal(sdk27Requested, deviceOnly, 'Xcode 27.2 is reserved for the existing-key verification build');
-  if (deviceOnly) {
+export function checkBuildToolchain(deviceOnly, deviceOnlyRequested, xcode, sdk, beta = false) {
+  assert.equal(deviceOnlyRequested, deviceOnly, 'Device-only selection must match the existing-key verification build');
+  assert.ok(!(deviceOnly && beta), 'Beta and device-only modes are exclusive');
+  if (deviceOnly || beta) {
     assert.equal(xcode.split(/\r?\n/)[0], 'Xcode 27.2');
     assert.equal(sdk.trim(), '27.2');
   } else {
@@ -383,6 +415,12 @@ export function checkVerificationBinary(executable) {
     assert.ok(!bytes.includes(marker), 'Unexpected recording or voice capability: ' + marker);
   }
   assert.ok(bytes.includes('/api/ios/guest/device-check'), 'Missing device verification');
+}
+
+export function checkBetaBinary(bytes) {
+  assert.ok(bytes.includes('phrabit-ios-guest-explanation-v1'), 'Missing beta explanation signature');
+  assert.ok(bytes.includes('/api/ios/guest/capture'), 'Missing beta capture route');
+  assert.ok(!bytes.includes('X-Phrabit-Voice-Ticket'), 'Unexpected owner voice ticket in beta');
 }
 
 export function guestOwnerVoiceUnsignedSpec(tabs = false) {
@@ -704,8 +742,9 @@ function main(stage) {
   if (stage === 'prepare') {
     const offlineVariant = offlineInternalVariant(environment);
     const ownerTabs = ownerTabsSettings(environment);
+    const beta = offlineVariant === betaVariant;
     checkBuildToolchain(ownerTabs?.deviceOnly === true, environment.IOS_SDK27_DEVICE_ONLY === 'true',
-      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'));
+      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'), beta);
     const standalone = standaloneBuilds.get(offlineVariant);
     const offline = standalone || Boolean(offlineBuild(offlineVariant));
     const previewSettings = previewAuthSettings(environment);
@@ -738,7 +777,7 @@ function main(stage) {
       assert.equal(profile.Entitlements['application-identifier'], `${profile.TeamIdentifier[0]}.${bundleId}`);
       assert.equal(profile.Entitlements['get-task-allow'], false);
       if (offlineVariant === deviceInAppVariant || offlineVariant === firstEnrollmentVariant ||
-          (offlineVariant === ownerVoiceVariant && bundleId === 'com.phrabit.app')) {
+          ((offlineVariant === ownerVoiceVariant || beta) && bundleId === 'com.phrabit.app')) {
         assertDistributionProfileAppAttestProduction(profile.Entitlements[attestEntitlement]);
       }
       assert.equal(profile.ProvisionedDevices, undefined);
@@ -772,7 +811,8 @@ function main(stage) {
     state.audioPilotMode = pilotMode;
     state.audioPilotVariant = pilotVariant;
     state.offlineInternalVariant = offlineVariant;
-    if (offlineVariant === ownerVoiceVariant) state.ownerVoiceOrigin = environment.IOS_GUEST_OWNER_VOICE_ORIGIN;
+    if (offlineVariant === ownerVoiceVariant || beta) state.ownerVoiceOrigin = environment.IOS_GUEST_OWNER_VOICE_ORIGIN;
+    if (beta) state.betaUploadApproved = environment.IOS_CONFIRM_BETA_UPLOAD === 'true';
     state.ownerTabs = ownerTabs;
     if (offlineVariant === firstEnrollmentVariant) {
       state.enrollmentOrigin = environment.IOS_FIRST_ENROLLMENT_ORIGIN;
@@ -878,6 +918,8 @@ function main(stage) {
     const settings = infoProperties.PhrabitPreviewAuthOnly;
     const offline = offlineBuild(state.offlineInternalVariant);
     const ownerVoice = state.offlineInternalVariant === ownerVoiceVariant;
+    const beta = state.offlineInternalVariant === betaVariant;
+    if (beta) assertBetaOrigins(state.ownerTabs, state.ownerVoiceOrigin);
     const deviceOnly = state.ownerTabs?.deviceOnly === true;
     const microphone = deviceOnly ? verificationMessage : offline?.microphone;
     assert.equal(infoProperties[ownerVoiceOriginKey], ownerVoice ? state.ownerVoiceOrigin : undefined);
@@ -893,7 +935,7 @@ function main(stage) {
     const translationHomePilot = state.audioPilotVariant === 'translation-home';
     assert.equal(infoProperties[translationHomePilotMarker], translationHomePilot ? true : undefined, 'Preview translation home marker does not match runner state');
     checkBuildToolchain(deviceOnly, environment.IOS_SDK27_DEVICE_ONLY === 'true',
-      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'));
+      run('xcodebuild', ['-version'], 'xcode-version'), run('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version'], 'ios-sdk'), beta);
     if (state.previewAuthOnly || offline) {
       if (state.previewAuthOnly) run('plutil', ['-replace', 'NSPrivacyCollectedDataTypes', '-json', JSON.stringify(previewAuthPrivacyCategories(settings)), 'App/PrivacyInfo.xcprivacy'], 'preview-auth-privacy');
       assertInternalExport(audioPilot || offline);
@@ -904,7 +946,7 @@ function main(stage) {
       NSPrivacyCollectedDataTypeLinked: true, NSPrivacyCollectedDataTypeTracking: false,
       NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAppFunctionality'],
     }));
-    if (ownerVoice) run('plutil', ['-replace', 'NSPrivacyCollectedDataTypes', '-json', JSON.stringify(ownerData),
+    if (ownerVoice || beta) run('plutil', ['-replace', 'NSPrivacyCollectedDataTypes', '-json', JSON.stringify(ownerData),
       'App/PrivacyInfo.xcprivacy'], 'owner-voice-privacy');
     if (offlineStartupTiming) {
       const controlManifest = 'Control/PrivacyInfo.xcprivacy';
@@ -961,13 +1003,13 @@ function main(stage) {
           }
           assert.ok(!('PhrabitPreviewAuthOnly' in info) && !('PhrabitDiagnosticsOnly' in info), 'Offline archive must not contain Preview settings');
           if (identifier === 'com.phrabit.app') assert.equal(info.NSMicrophoneUsageDescription, microphone);
-          if (state.offlineInternalVariant === offlineGuestVariant || ownerVoice) {
+          if (state.offlineInternalVariant === offlineGuestVariant || ownerVoice || beta) {
             checkOwnerTabs(info, state, identifier === 'com.phrabit.app');
           }
           assert.equal(info[ownerVoiceOriginKey], ownerVoice && identifier === 'com.phrabit.app' ? state.ownerVoiceOrigin : undefined);
           const privacyManifest = path.join(bundlePath, 'PrivacyInfo.xcprivacy');
           const privacy = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', privacyManifest], `${identifier}-offline-privacy`));
-          assert.deepEqual(privacy.NSPrivacyCollectedDataTypes, ownerVoice && identifier === 'com.phrabit.app' ? ownerData : []);
+          assert.deepEqual(privacy.NSPrivacyCollectedDataTypes, (ownerVoice || beta) && identifier === 'com.phrabit.app' ? ownerData : []);
           assert.equal(privacy.NSPrivacyTracking, false);
           if (offlineStartupTiming) {
             assert.ok(privacy.NSPrivacyAccessedAPITypes.some(entry => entry.NSPrivacyAccessedAPIType === 'NSPrivacyAccessedAPICategorySystemBootTime'));
@@ -1010,7 +1052,7 @@ function main(stage) {
       assert.deepEqual(bundledPrivacy, previewAuthPrivacyCategories(settings));
     }
     state.ipaPath = exportArchive(archivePath);
-    if (ownerVoice) {
+    if (ownerVoice || beta) {
       const checkBundles = (app, label) => {
         const control = path.join(app, 'PlugIns/PhrabitCaptureControl.appex');
         for (const [bundle, id] of [[app, 'com.phrabit.app'], [control, 'com.phrabit.app.control']]) {
@@ -1019,10 +1061,20 @@ function main(stage) {
           const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(bundle, 'Info.plist')], label + '-plist'));
           assert.equal(info.CFBundleIdentifier, id);
           assert.equal(info.CFBundleVersion, state.buildNumber);
-          if (deviceOnly) assert.equal(info.DTSDKName, 'iphoneos27.2', 'Unexpected SDK in device-check bundle');
-          assert.equal(info[ownerVoiceOriginKey], appTarget ? state.ownerVoiceOrigin : undefined);
+          if (deviceOnly || beta) assert.equal(info.DTSDKName, 'iphoneos27.2', 'Unexpected SDK in signed tabs bundle');
+          assert.equal(info[ownerVoiceOriginKey], ownerVoice && appTarget ? state.ownerVoiceOrigin : undefined);
           assert.equal(info.NSMicrophoneUsageDescription, appTarget ? microphone : undefined);
           if (appTarget && deviceOnly) checkVerificationBinary(path.join(bundle, 'PhrabitCapture'));
+          if (beta) {
+            const allowed = [offline.marker, ...(appTarget ? ['PhrabitTabsOrigin', 'PhrabitGuestAPIOrigin', 'PhrabitTabsAuthOrigin'] : [])];
+            assert.deepEqual(Object.keys(info).filter(key => key.startsWith('Phrabit')).sort(), allowed.sort());
+            assert.equal(info[offline.marker], true);
+            assert.equal(info.CFBundleExecutable, appTarget ? 'PhrabitCapture' : 'PhrabitCaptureControl');
+            if (appTarget) checkBetaBinary(readFileSync(path.join(bundle, info.CFBundleExecutable)));
+            const privacy = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(bundle, 'PrivacyInfo.xcprivacy')], label + '-' + id + '-privacy'));
+            assert.deepEqual(privacy.NSPrivacyCollectedDataTypes, appTarget ? ownerData : []);
+            assert.equal(privacy.NSPrivacyTracking, false);
+          }
           checkOwnerTabs(info, state, appTarget);
           assert.ok(!(exportExemptionKey in info) && !('ITSEncryptionExportComplianceCode' in info));
           const entitlementsPath = path.join(privateRoot, label + '-' + id + '-entitlements.plist');
@@ -1039,7 +1091,8 @@ function main(stage) {
       const exported = path.join(privateRoot, 'exported-owner-voice');
       run('ditto', ['-x', '-k', state.ipaPath, exported], 'owner-voice-ipa-unpack');
       checkBundles(path.join(exported, 'Payload', 'PhrabitCapture.app'), 'owner-voice-ipa');
-      state.ownerVoiceInspectionPassed = true;
+      if (beta) state.betaInspectionPassed = true;
+      else state.ownerVoiceInspectionPassed = true;
     }
     if (audioPilot) {
       assert.ok(appleCryptoLink, 'Expected iOS cryptographic framework link was not found');
@@ -1048,7 +1101,7 @@ function main(stage) {
     }
     if (offline) {
       state.offlineInspectionPassed = true;
-      const scope = ownerVoice ? 'dedicated owner Preview only' : 'offline settings only';
+      const scope = beta ? 'fixed beta hosts only' : ownerVoice ? 'dedicated owner Preview only' : 'offline settings only';
       console.log(`Signed ${state.offlineInternalVariant} inspection: internal-only export, locked dependencies, ${scope}, no export answers embedded.`);
     }
     saveState(state);
@@ -1060,7 +1113,10 @@ function main(stage) {
       assert.equal(environment.IOS_FIRST_ENROLLMENT_ORIGIN, state.enrollmentOrigin, 'Enrollment origin must match the inspected archive');
       assert.equal(enrollmentExportExempt(environment), state.enrollmentExportExempt, 'Export approval must match the inspected archive');
     }
-    if (requestedOfflineVariant === ownerVoiceVariant) {
+    if (requestedOfflineVariant === betaVariant) {
+      assert.equal(environment.IOS_CONFIRM_BETA_UPLOAD, 'true', 'Explicit beta upload approval required');
+    }
+    if (requestedOfflineVariant === ownerVoiceVariant || requestedOfflineVariant === betaVariant) {
       assert.deepEqual(ownerTabsSettings(environment), state.ownerTabs, 'Owner tabs must match the inspected archive');
       assert.equal(environment.IOS_GUEST_OWNER_VOICE_ORIGIN, state.ownerVoiceOrigin, 'Owner voice Preview must match the archive');
     }

@@ -96,7 +96,14 @@ final class GuestBetaTranslation {
         try requireConsent()
     }
 
-    func prepareWithoutAudio() async throws {
+    func prepareWithoutAudio(allowEnrollment: Bool = false) async throws -> GuestAttestKey {
+        if !allowEnrollment {
+            try requireConsent()
+            let key = try registeredKey()
+            try await verifyExistingKey()
+            guard try store.read() == key else { throw GuestDeviceCheckError.unsupportedKeyState }
+            return key
+        }
         guard !active else { throw GuestDeviceCheckError.busy }
         active = true
         defer { active = false }
@@ -107,6 +114,14 @@ final class GuestBetaTranslation {
         try requireConsent()
         try await confirmation.confirm()
         try requireConsent()
+        return try registeredKey()
+    }
+
+    private func registeredKey() throws -> GuestAttestKey {
+        guard provider.isSupported, let key = try store.read(), key.phase == .registered else {
+            throw GuestDeviceCheckError.unsupportedKeyState
+        }
+        return key
     }
 
     #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
@@ -123,9 +138,7 @@ final class GuestBetaTranslation {
               let source = fields["sourceText"], (1...500).contains(source.utf16.count),
               let target = fields["targetText"], (1...2000).contains(target.utf16.count),
               let reading = fields["pinyin"], reading.utf16.count <= 2000 else { throw Failure.invalidReply }
-        guard provider.isSupported, let key = try store.read(), key.phase == .registered else {
-            throw GuestDeviceCheckError.unsupportedKeyState
-        }
+        let key = try registeredKey()
         let fingerprint = try key.fingerprint()
         let request = ["purpose": "device-check", "keyHash": fingerprint]
         let issued = try await exchange("/api/ios/guest/device-check", ["Content-Type": "application/json"],
@@ -151,7 +164,7 @@ final class GuestBetaTranslation {
         active = true
         defer { active = false }
         try requireConsent()
-        let key = try await enrollment.registeredKeyForTranslation(consent: consent)
+        let key = try registeredKey()
         let fingerprint = try key.fingerprint()
         let requestId = sessionID.uuidString.lowercased()
         let request = Challenge(keyHash: fingerprint, requestId: requestId)
@@ -161,6 +174,7 @@ final class GuestBetaTranslation {
         let challenge = try decode(GuestDeviceChallenge.self, issued, limit: 2048)
         _ = try challenge.nonceData(at: now())
         try requireConsent()
+        guard try store.read() == key else { throw GuestDeviceCheckError.unsupportedKeyState }
         let path = "/api/ios/guest/capture"
         let version = "audio-consent-v1"
         let digest = SHA256.hash(data: audio).map { String(format: "%02x", $0) }.joined()
@@ -170,6 +184,7 @@ final class GuestBetaTranslation {
         guard (1...1024).contains(proof.count) else { throw GuestDeviceCheckError.invalidProof }
         _ = try challenge.nonceData(at: now())
         try requireConsent()
+        guard try store.read() == key else { throw GuestDeviceCheckError.unsupportedKeyState }
         let reply = try await exchange(path, [
             "Content-Type": "audio/mp4", "X-Phrabit-Consent": version,
             "X-Phrabit-Challenge-Id": challenge.challengeId, "X-Phrabit-Key-Hash": fingerprint,
