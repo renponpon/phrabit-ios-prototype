@@ -30,6 +30,8 @@ targets:
       path: Generated/Accounts-Info.plist
       properties:
         CFBundleDisplayName: Phrabit検証
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
         AccountPreviewHost: $(PHRABIT_ACCOUNTS_HOST)
         AccountPreviewExpires: $(PHRABIT_ACCOUNTS_EXPIRES)
         LSRequiresIPhoneOS: true
