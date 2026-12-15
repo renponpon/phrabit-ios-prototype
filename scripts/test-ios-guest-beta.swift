@@ -39,8 +39,42 @@ struct GuestBetaTest {
         precondition(config.loginURL(login.replacingOccurrences(of: "aaaaaaaaaaaaaaaaaaaa", with: "other")) == nil)
     }
 
+    #if PHRABIT_STORE_CANDIDATE
+    static func checkStoreBinding() throws {
+        let pin = GuestTabsConfiguration.Release(web: "https://ios.example.invalid", api: "https://voice.example.invalid",
+                                                 auth: "https://aaaaaaaaaaaaaaaaaaaa.supabase.co", build: "101.2", policy: "store-v1")
+        let settings = [
+            "CFBundleVersion": pin.build, "CFBundleIdentifier": "com.phrabit.app", "PhrabitStorePolicy": pin.policy,
+            "PhrabitTabsOrigin": pin.web, "PhrabitGuestAPIOrigin": pin.api, "PhrabitTabsAuthOrigin": pin.auth
+        ]
+        precondition(GuestTabsConfiguration(settings: settings) == nil)
+        guard let candidate = GuestTabsConfiguration(settings: settings, pinned: pin) else { fatalError("store fixture") }
+        for field in settings.keys {
+            var modified = settings
+            modified[field] = settings[field]! + ".invalid"
+            precondition(GuestTabsConfiguration(settings: modified, pinned: pin) == nil)
+        }
+        for path in ["/", "/add", "/drill", "/library", "/learning", "/data-safety"] {
+            precondition(candidate.permits(URL(string: pin.web + path)))
+        }
+        for url in [pin.web + ".invalid", pin.web + "/?test=1", pin.web + "/api", pin.web + "/#test",
+                    pin.web + "/%61dd", pin.api, pin.auth, "https://phrabit-fixture-beta-web.vercel.app"] {
+            precondition(!candidate.permits(URL(string: url)))
+        }
+        precondition(GuestAttestKeyScope.storeDevice.rawValue != GuestAttestKeyScope.firstEnrollmentProbe.rawValue)
+        precondition(GuestAttestKeyScope.storeDevice.rawValue != GuestAttestKeyScope.existingDeviceCheck.rawValue)
+        let key = GuestAttestKey(identifier: Data(repeating: 0xcd, count: 32).base64EncodedString(), phase: .registered)
+        let marker = try candidate.betaConsentMarker(for: key)
+        precondition(marker.count == 32)
+    }
+    #endif
+
     static func main() async throws {
+        #if PHRABIT_STORE_CANDIDATE
+        try checkStoreBinding()
+        #else
         try checkTabs()
+        #endif
         #if PHRABIT_ACCOUNT_PILOT
         try await checkInvitations()
         #endif

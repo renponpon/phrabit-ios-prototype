@@ -7,6 +7,53 @@ struct GuestTabsConfiguration {
     let auth: URL
     private let build: String?
 
+    #if PHRABIT_STORE_CANDIDATE
+    #if PHRABIT_TABS_DEVICE_ONLY || PHRABIT_GUEST_OWNER_VOICE || PHRABIT_ISOLATED_ACCOUNT
+    #error("Store configuration must not use a test connection")
+    #endif
+    struct Release {
+        let web: String
+        let api: String
+        let auth: String
+        let build: String
+        let policy: String
+    }
+
+    private static let approvedRelease: Release? = nil
+
+    init?(settings: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
+        guard let release = Self.approvedRelease else { return nil }
+        self.init(settings: settings, pinned: release)
+    }
+
+    init?(settings: [String: Any], pinned: Release) {
+        func secureOrigin(_ raw: String) -> URL? {
+            guard let parts = URLComponents(string: raw), parts.scheme == "https",
+                  let host = parts.host, parts.percentEncodedHost == host,
+                  parts.user == nil, parts.password == nil, parts.port == nil,
+                  parts.percentEncodedPath.isEmpty, parts.query == nil, parts.fragment == nil,
+                  let url = parts.url, url.absoluteString == raw else { return nil }
+            return url
+        }
+        guard settings["CFBundleIdentifier"] as? String == "com.phrabit.app",
+              settings["CFBundleVersion"] as? String == pinned.build,
+              settings["PhrabitStorePolicy"] as? String == pinned.policy,
+              pinned.policy.range(of: #"\Astore-v[1-9][0-9]*\z"#, options: .regularExpression) != nil,
+              pinned.build.range(of: #"\A[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}\z"#, options: .regularExpression) != nil,
+              settings["PhrabitTabsOrigin"] as? String == pinned.web,
+              settings["PhrabitGuestAPIOrigin"] as? String == pinned.api,
+              settings["PhrabitTabsAuthOrigin"] as? String == pinned.auth,
+              let web = secureOrigin(pinned.web), let api = secureOrigin(pinned.api),
+              let auth = secureOrigin(pinned.auth), let webHost = web.host, let authHost = auth.host,
+              webHost.range(of: #"\Aios\.[a-z0-9-]+\.[a-z]{2,12}\z"#, options: .regularExpression) != nil,
+              api.host == "voice." + String(webHost.dropFirst(4)),
+              authHost.range(of: #"\A[a-z]{20}\.supabase\.co\z"#, options: .regularExpression) != nil else { return nil }
+        self.web = web
+        self.api = api
+        self.auth = auth
+        build = pinned.build
+    }
+    #else
     init?(settings: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
         func origin(_ key: String, suffix: String) -> URL? {
             guard let raw = settings[key] as? String,
@@ -33,17 +80,27 @@ struct GuestTabsConfiguration {
         self.auth = auth
         build = settings["CFBundleVersion"] as? String
     }
+    #endif
 
     func betaConsentMarker(for key: GuestAttestKey) throws -> Data {
         guard let build, !build.isEmpty, key.phase == .registered else {
             throw GuestDeviceCheckError.unsupportedKeyState
         }
+        #if PHRABIT_STORE_CANDIDATE
+        let scope = ["phrabit-store-audio-consent-v1", web.absoluteString, api.absoluteString, auth.absoluteString, build, try key.fingerprint()]
+        #else
         let scope = ["phrabit-beta-audio-consent-v1", web.absoluteString, api.absoluteString, build, try key.fingerprint()]
+        #endif
         return Data(SHA256.hash(data: Data(scope.joined(separator: "\n").utf8)))
     }
 
     func permits(_ url: URL?) -> Bool {
         guard let url else { return false }
+        #if PHRABIT_STORE_CANDIDATE
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["", "/", "/add", "/library", "/drill", "/learning", "/data-safety"].contains(parts.percentEncodedPath),
+              parts.fragment == nil, parts.query == nil else { return false }
+        #endif
         return url.scheme == web.scheme && url.host == web.host && url.port == nil && url.user == nil && url.password == nil
     }
 

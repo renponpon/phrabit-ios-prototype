@@ -1,6 +1,9 @@
 enum GuestAttestKeyScope: String {
     case existingDeviceCheck = "com.phrabit.app.guest-device-check.v1"
     case firstEnrollmentProbe = "com.phrabit.app.guest-first-enrollment.v1"
+    #if PHRABIT_STORE_CANDIDATE
+    case storeDevice = "com.phrabit.app.store-device.v1"
+    #endif
 }
 
 #if os(iOS)

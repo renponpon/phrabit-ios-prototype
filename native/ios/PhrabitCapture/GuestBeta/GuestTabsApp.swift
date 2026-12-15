@@ -195,8 +195,13 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     }
     #endif
     #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
+    #if PHRABIT_STORE_CANDIDATE
+    private let betaStore = KeychainGuestAttestKeyStore(scope: .storeDevice)
+    private let consentKey = "phrabit.tabs.store.audio-consent-v1"
+    #else
     private let betaStore = KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe)
     private let consentKey = "phrabit.tabs.beta.audio-consent-v1"
+    #endif
     private var consent: Bool {
         guard let config, let key = try? betaStore.read(),
               let marker = try? config.betaConsentMarker(for: key) else { return false }
