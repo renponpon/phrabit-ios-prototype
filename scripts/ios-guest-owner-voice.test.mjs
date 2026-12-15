@@ -8,8 +8,9 @@ const origin = "https://phrabit-ios-enrollment-preview-123456789-renponpons-proj
 const deviceEnvironment = 'com.apple.developer.devicecheck.appattest-environment';
 
 test("account chooser is a separate unsigned option, bound to the page and challenge", () => {
-  const source = read("GuestBeta/GuestTabsApp.swift");
-  assert.match(source, /#if PHRABIT_ACCOUNT_PILOT\s+import AuthenticationServices/);
+  const sheet = read("GuestBeta/AccountPrompt.swift");
+  const source = read("GuestBeta/GuestTabsApp.swift") + "\n" + sheet;
+  assert.match(sheet, /^#if PHRABIT_ACCOUNT_PILOT\s+import AuthenticationServices/);
   assert.match(source, /SignInWithAppleButton\(\.signIn\)/);
   assert.match(source, /requestedScopes = login \? \[\.email\] : \[\]/);
   assert.match(source, /request\.nonce = prompt\.nonce/);
@@ -19,10 +20,27 @@ test("account chooser is a separate unsigned option, bound to the page and chall
   assert.match(source, /await waitForForeground\(prompt\.page\)[\s\S]*!Task\.isCancelled, active, prompt\.page == pageID/);
   assert.match(source, /prompt\.page == pageID, !failed, operation == nil, config\?\.permits\(web\?\.url\)/);
   assert.match(source, /message\.frameInfo\.isMainFrame,[\s\S]*config\.permits\(message\.frameInfo\.request\.url\)[\s\S]*if data\["action"\] == "account"/);
-  const sheet = source.slice(source.indexOf("private struct AccountPrompt:"), source.indexOf("private struct GuestTabsView:"));
   assert.doesNotMatch(sheet, /UserDefaults|UIPasteboard|print\(|URLSession|\.fullName|\.email\?/);
   assert.throws(() => checkOfflineFlags(["PHRABIT_ACCOUNT_PILOT"], "guest-beta", false));
   assert.doesNotMatch(read("guest-tabs.yml"), /PHRABIT_ACCOUNT_PILOT|com\.apple\.developer\.applesignin/);
+});
+
+test("Apple test app cannot share the daily bundle, record, invoke Google, or answer another page", () => {
+  const config = read("account-pilot.yml");
+  assert.match(config, /PRODUCT_BUNDLE_IDENTIFIER: com\.phrabit\.accounts\n/);
+  assert.match(config, /com\.apple\.developer\.applesignin:\s+- Default/);
+  assert.deepEqual([...config.matchAll(/^      - (.+)$/gm)].map(match => match[1]),
+    ["AccountPilot", "GuestBeta/AccountPrompt.swift", "App/Assets.xcassets"]);
+  assert.doesNotMatch(config, /Microphone|devicecheck|app-extension|CFBundleURLTypes|keychain-access-groups/);
+  const app = read("AccountPilot/AccountPilotApp.swift");
+  assert.match(app, /message\.webView === web, message\.frameInfo\.isMainFrame/);
+  assert.match(app, /permits\(message\.frameInfo\.request\.url\), permits\(web\.url\)/);
+  assert.match(app, /"X-Phrabit-Pilot"\) == "accounts-v1"/);
+  assert.match(app, /current\.page == page && !failed && permits\(web\.url\)/);
+  assert.match(app, /data\["action"\] == "account"[\s\S]*\["login", "confirm"\]\.contains\(purpose\)/);
+  assert.doesNotMatch(app, /AudioRecorder|AVFoundation|DeviceCheck|UserDefaults|UIPasteboard|print\(|URLSession/);
+  const chooser = read("GuestBeta/AccountPrompt.swift").replace(/#if !PHRABIT_ISOLATED_ACCOUNT[\s\S]*?#endif/g, "");
+  assert.doesNotMatch(chooser, /"google"|"revoke"/);
 });
 
 test("the unsigned pilot flag only affects the release app, not SwiftPM dependencies or the control", () => {
