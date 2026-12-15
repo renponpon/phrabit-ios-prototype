@@ -1,4 +1,11 @@
 import SwiftUI
+#if PHRABIT_ACCOUNT_PILOT
+import AuthenticationServices
+#if PHRABIT_TABS_DEVICE_ONLY || PHRABIT_GUEST_OWNER_VOICE
+#error("Account confirmation requires a separate pilot")
+#endif
+#endif
+import UIKit
 import WebKit
 import PhrabitCaptureCore
 
@@ -9,6 +16,7 @@ import PhrabitCaptureCore
 @main
 struct GuestTabsApp: App {
     @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
     @StateObject private var tabs = GuestTabsController()
 
     var body: some Scene {
@@ -16,6 +24,11 @@ struct GuestTabsApp: App {
             Group {
                 if let web = tabs.web {
                     GuestTabsView(web: web)
+                        #if PHRABIT_ACCOUNT_PILOT
+                        .sheet(item: $tabs.accountPrompt, onDismiss: tabs.finishAccountPrompt) { prompt in
+                            AccountPromptView(prompt: prompt, choose: tabs.chooseAccountOption)
+                        }
+                        #endif
                         #if PHRABIT_GUEST_OWNER_VOICE
                         .sheet(isPresented: $tabs.showTicket) {
                             OwnerTrialSheet(tabs: tabs)
@@ -40,19 +53,19 @@ struct GuestTabsApp: App {
                             Button("閉じる", role: .cancel) {}
                         }
                         #else
-                        .alert("音声を使って翻訳しますか？", isPresented: $tabs.askConsent) {
-                            Button("キャンセル", role: .cancel) { tabs.cancel() }
-                            #if !PHRABIT_GUEST_OWNER_VOICE
-                            Button("同意して設定のみ行う") { tabs.accept(record: false) }
-                            #endif
-                            Button("同意して録音") { tabs.accept() }
+                        .alert("音声翻訳のデータ送信", isPresented: $tabs.askConsent) {
+                            Button("今は使わない", role: .cancel) { tabs.cancel() }
+                            Button("18歳以上です。同意して録音") { tabs.accept() }
                         } message: {
-                            Text("不正利用を防ぐため端末を確認します。「停止して翻訳」を押すと、音声をOpenAIに、認識した日本語をGoogle Geminiに送ります。14.8秒で自動停止した場合は送信しません。ログインメニューで同意を取り消せます。")
+                            Text("不正利用防止のためAppleの仕組みで端末を確認し、マイクの許可後に録音します。\n\n「停止して翻訳」を押したときだけ、音声をOpenAIに、認識した日本語をGoogle Geminiに送ります。14.8秒で自動停止すると送信しません。\n\n詳細は右上のメニュー、同意の取り消しはログイン欄から。")
                         }
-                        .alert("端末を確認できました", isPresented: $tabs.setupCompleted) {
+                        .alert("マイクがオフです", isPresented: $tabs.microphoneDenied) {
                             Button("閉じる", role: .cancel) {}
+                            Button("設定を開く") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }
                         } message: {
-                            Text("録音・翻訳はしていません。次回から音声ボタンで録音できます。")
+                            Text("設定でPhrabitのマイクをオンにし、戻ってから「音声」を押してください。録音や音声の送信はしていません。")
                         }
                         #endif
                         .overlay {
@@ -117,6 +130,90 @@ private struct OwnerTrialSheet: View {
 }
 #endif
 
+#if PHRABIT_ACCOUNT_PILOT
+private struct AccountPrompt: Identifiable {
+    let id = UUID()
+    let page: UUID
+    let nonce: String
+    let purpose: String
+    let reply: (Any?, String?) -> Void
+}
+
+private struct AccountPromptView: View {
+    let prompt: AccountPrompt
+    let choose: (UUID, [String: String]) -> Void
+    @State private var authorizing = false
+
+    var body: some View {
+        let login = prompt.purpose == "login"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(login ? "ログインは任意です" : "削除するアカウントの確認").font(.title2.bold())
+                Text(login
+                     ? "ログインすると保存と学習記録を同期できます。以前の記録を見るには、前と同じ方法でログインしてください。ゲストの記録は別に残ります。"
+                     : "ログイン中と同じアカウントを選んでください。本人確認だけでは削除されません。")
+                if login {
+                    Text("Appleでメールを非公開にすると、以前のGoogleアカウントとは別の記録になることがあります。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                SignInWithAppleButton(.signIn) { request in
+                    authorizing = true
+                    request.requestedScopes = login ? [.email] : []
+                    request.nonce = prompt.nonce
+                    request.state = prompt.id.uuidString
+                } onCompletion: { result in
+                    authorizing = false
+                    guard case .success(let authorization) = result else {
+                        if case .failure(let error) = result,
+                           (error as? ASAuthorizationError)?.code == .canceled { return }
+                        choose(prompt.id, ["failure": "apple"])
+                        return
+                    }
+                    guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                          credential.state == prompt.id.uuidString,
+                          let data = credential.identityToken, (1...16384).contains(data.count),
+                          let token = String(data: data, encoding: .utf8) else {
+                        choose(prompt.id, ["failure": "credential"])
+                        return
+                    }
+                    var response = ["provider": "apple", "token": token]
+                    if !login, let code = credential.authorizationCode, (1...2048).contains(code.count),
+                       let value = String(data: code, encoding: .utf8) {
+                        response["authorizationCode"] = value
+                    }
+                    choose(prompt.id, response)
+                }
+                .signInWithAppleButtonStyle(.white)
+                .frame(height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                if login || prompt.purpose == "linked" {
+                    Button {
+                        choose(prompt.id, ["provider": "google"])
+                    } label: {
+                        Text("Googleでログイン").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                            .foregroundStyle(.black).background(.white, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                Button(login ? "ログインせずに使う" : "キャンセル") {
+                    choose(prompt.id, ["failure": "cancelled"])
+                }.frame(maxWidth: .infinity, minHeight: 44)
+                if login {
+                    Button("音声送信の同意を取り消す") {
+                        choose(prompt.id, ["provider": "revoke"])
+                    }.frame(maxWidth: .infinity, minHeight: 44)
+                }
+            }
+            .disabled(authorizing)
+            .padding(24)
+        }
+        .presentationDetents([.fraction(0.72), .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(authorizing)
+        .preferredColorScheme(.dark)
+    }
+}
+#endif
+
 private struct GuestTabsView: UIViewRepresentable {
     let web: WKWebView
     func makeUIView(context: Context) -> WKWebView { web }
@@ -126,15 +223,16 @@ private struct GuestTabsView: UIViewRepresentable {
 @MainActor
 private final class GuestTabsController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     @Published var askConsent = false
-    @Published var setupCompleted = false
     @Published var failed = false
     private(set) var web: WKWebView?
     private let config = GuestTabsConfiguration()
     private let browser = CaptureBrowserLogin()
     #if PHRABIT_TABS_DEVICE_ONLY
+    @Published var setupCompleted = false
     @Published var verifying = false
     @Published var checkResult = ""
     #else
+    @Published var microphoneDenied = false
     private let recorder = AudioRecorder()
     #endif
     private var context: String?
@@ -146,6 +244,41 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private var task: Task<Void, Never>?
     private var pageID = UUID()
     private var loggingIn = false
+
+    private func waitForForeground(_ page: UUID) async {
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while !active && page == pageID && !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    #if PHRABIT_ACCOUNT_PILOT
+    @Published var accountPrompt: AccountPrompt?
+    private var accountReply: AccountPrompt?
+    private var accountResult: [String: String]?
+
+    func chooseAccountOption(_ id: UUID, _ result: [String: String]) {
+        guard accountPrompt?.id == id else { return }
+        accountResult = result
+        accountPrompt = nil
+    }
+
+    func finishAccountPrompt() {
+        guard let prompt = accountReply else { return }
+        let value = accountResult ?? ["failure": "cancelled"]
+        accountReply = nil
+        accountResult = nil
+        Task {
+            if value["provider"] != nil { await waitForForeground(prompt.page) }
+            loggingIn = false
+            guard !Task.isCancelled, active, prompt.page == pageID, !failed, operation == nil, config?.permits(web?.url) == true else {
+                prompt.reply(["failure": "page"], nil)
+                return
+            }
+            prompt.reply(value, nil)
+        }
+    }
+    #endif
     #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
     private let betaStore = KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe)
     private let consentKey = "phrabit.tabs.beta.audio-consent-v1"
@@ -264,6 +397,10 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         pageID = UUID()
+        #if PHRABIT_ACCOUNT_PILOT
+        accountPrompt = nil
+        finishAccountPrompt()
+        #endif
         #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
         explanationUntil = 0
         explanationID = nil
@@ -277,6 +414,11 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        #if PHRABIT_ACCOUNT_PILOT
+        pageID = UUID()
+        accountPrompt = nil
+        finishAccountPrompt()
+        #endif
         context = nil
         pendingUntil = 0
         cancel()
@@ -347,6 +489,24 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             }
             return
         }
+        #if PHRABIT_ACCOUNT_PILOT
+        if data["action"] == "account" {
+            guard active, operation == nil, !loggingIn, !askConsent, !failed, data.count == 3,
+                  let nonce = data["nonce"], nonce.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil,
+                  let purpose = data["purpose"], ["login", "confirm", "linked"].contains(purpose) else {
+                replyHandler(nil, "unavailable")
+                return
+            }
+            explanationUntil = 0
+            explanationID = nil
+            pendingUntil = 0
+            loggingIn = true
+            let prompt = AccountPrompt(page: pageID, nonce: nonce, purpose: purpose, reply: replyHandler)
+            accountReply = prompt
+            accountPrompt = prompt
+            return
+        }
+        #endif
         if data["action"] == "login" || data["action"] == "revoke" {
             explanationUntil = 0
             explanationID = nil
@@ -372,10 +532,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                     replyHandler(["failure": "browser"], nil)
                     return
                 }
-                let deadline = ProcessInfo.processInfo.systemUptime + 5
-                while !active && page == pageID && !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
+                await waitForForeground(page)
                 guard !Task.isCancelled, page == pageID, config.permits(web?.url) else {
                     replyHandler(["failure": "page"], nil)
                     return
@@ -442,6 +599,9 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     private func begin() {
         pendingUntil = 0
         guard active, context != nil, operation == nil, !loggingIn, onTranslationTab else { return }
+        #if !PHRABIT_TABS_DEVICE_ONLY
+        guard !microphoneDenied else { return }
+        #endif
         #if !PHRABIT_TABS_DEVICE_ONLY && !PHRABIT_GUEST_OWNER_VOICE
         explanationUntil = 0
         explanationID = nil
@@ -493,7 +653,7 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         }
     }
     #else
-    func accept(record: Bool = true) {
+    func accept() {
         guard let identifier = operation, let config else { return }
         #if PHRABIT_GUEST_OWNER_VOICE
         UserDefaults.standard.set(config.api.absoluteString, forKey: consentKey)
@@ -506,21 +666,15 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             }, exchange: config.exchange)
             do {
                 let key = try await client.prepareWithoutAudio()
-                guard operation == identifier, onTranslationTab, !Task.isCancelled else { return }
+                guard operation == identifier, !Task.isCancelled else { return }
+                guard active, onTranslationTab else { cancel(); return }
                 let marker = try config.betaConsentMarker(for: key)
                 UserDefaults.standard.set(marker, forKey: consentKey)
-                task = nil
-                if record && active {
-                    start()
-                } else {
-                    operation = nil
-                    emit("cancelled")
-                    setupCompleted = true
-                }
+                start()
             } catch {
                 guard operation == identifier else { return }
                 if case GuestDeviceCheckError.unsupportedKeyState = error {
-                    cancel("登録済みの端末キーを確認できません。新規登録・録音はしていません。アプリは削除しないでください。")
+                    cancel("このテストは登録済みの端末専用です。録音していません。アプリを削除せず、メニューからお問い合わせください。")
                 } else if error is URLError {
                     cancel("通信が途切れました。接続を確認してもう一度お試しください。録音はしていません。")
                 } else {
@@ -540,8 +694,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 })
                 recording = true
                 emit("recording")
+            } catch AudioRecorder.RecordingError.permissionDenied {
+                guard operation == identifier else { return }
+                cancel()
+                microphoneDenied = true
             } catch {
-                if operation == identifier { cancel("録音できません。マイクの許可を確認してください。") }
+                if operation == identifier { cancel("録音を開始できません。通話などが終わってから、もう一度お試しください。") }
             }
         }
     }

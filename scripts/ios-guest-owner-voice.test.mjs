@@ -7,6 +7,50 @@ const read = file => readFileSync(new URL("../native/ios/PhrabitCapture/" + file
 const origin = "https://phrabit-ios-enrollment-preview-123456789-renponpons-projects.vercel.app";
 const deviceEnvironment = 'com.apple.developer.devicecheck.appattest-environment';
 
+test("account chooser is a separate unsigned option, bound to the page and challenge", () => {
+  const source = read("GuestBeta/GuestTabsApp.swift");
+  assert.match(source, /#if PHRABIT_ACCOUNT_PILOT\s+import AuthenticationServices/);
+  assert.match(source, /SignInWithAppleButton\(\.signIn\)/);
+  assert.match(source, /requestedScopes = login \? \[\.email\] : \[\]/);
+  assert.match(source, /request\.nonce = prompt\.nonce/);
+  assert.match(source, /credential\.state == prompt\.id\.uuidString/);
+  assert.match(source, /if !login, let code = credential\.authorizationCode/);
+  assert.match(source, /guard accountPrompt\?\.id == id/);
+  assert.match(source, /await waitForForeground\(prompt\.page\)[\s\S]*!Task\.isCancelled, active, prompt\.page == pageID/);
+  assert.match(source, /prompt\.page == pageID, !failed, operation == nil, config\?\.permits\(web\?\.url\)/);
+  assert.match(source, /message\.frameInfo\.isMainFrame,[\s\S]*config\.permits\(message\.frameInfo\.request\.url\)[\s\S]*if data\["action"\] == "account"/);
+  const sheet = source.slice(source.indexOf("private struct AccountPrompt:"), source.indexOf("private struct GuestTabsView:"));
+  assert.doesNotMatch(sheet, /UserDefaults|UIPasteboard|print\(|URLSession|\.fullName|\.email\?/);
+  assert.throws(() => checkOfflineFlags(["PHRABIT_ACCOUNT_PILOT"], "guest-beta", false));
+  assert.doesNotMatch(read("guest-tabs.yml"), /PHRABIT_ACCOUNT_PILOT|com\.apple\.developer\.applesignin/);
+  const workflow = readFileSync(new URL("../.github/workflows/ios-guest-device-check.yml", import.meta.url), "utf8");
+  assert.match(workflow, /SWIFT_ACTIVE_COMPILATION_CONDITIONS=PHRABIT_ACCOUNT_PILOT\s*\\\s+CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);
+});
+
+test("invitation admission precedes enrollment and only compiles in the isolated pilot", () => {
+  const source = read("GuestBeta/GuestInvitedDevice.swift");
+  assert.match(source, /^#if PHRABIT_ACCOUNT_PILOT[\s\S]*#endif\s*$/);
+  assert.match(source, /protocol GuestInvitationStore: GuestAttestKeyStore/);
+  assert.match(source, /link\.absoluteString == configuration\.web\.appendingPathComponent\("join"\)\.absoluteString \+ "#" \+ invitation/);
+  assert.match(source, /reply\.status == 200[\s\S]*"admitted"[\s\S]*consent\(\), try store\.read\(\) == previous[\s\S]*prepareWithoutAudio\(allowEnrollment: previous\?\.phase != \.registered\)/);
+  assert.doesNotMatch(source, /URLSession|UIPasteboard|UserDefaults|firstEnrollmentProbe|\/capture|print\(/);
+  const workflow = readFileSync(new URL("../.github/workflows/ios-guest-device-check.yml", import.meta.url), "utf8");
+  assert.match(workflow, /swiftc -parse-as-library -D PHRABIT_ACCOUNT_PILOT[\s\S]*GuestInvitedDevice\.swift[\s\S]*"\$RUNNER_TEMP\/invited-device-tests"\s*\n\s*"\$RUNNER_TEMP\/invited-device-tests"/);
+});
+
+test("voice onboarding is opt-in, existing-key only, with a recovery action for denied microphones", () => {
+  const source = read("GuestBeta/GuestTabsApp.swift");
+  const consent = source.slice(source.indexOf('.alert("音声翻訳のデータ送信"'), source.indexOf('.alert("マイクがオフです"'));
+  assert.match(consent, /role: \.cancel\) \{ tabs\.cancel\(\) \}/);
+  assert.match(consent, /18歳以上.*同意して録音.*tabs\.accept\(\)/);
+  assert.match(consent, /停止して翻訳.*音声をOpenAI.*日本語をGoogle Gemini.*14\.8秒.*送信しません/);
+  assert.doesNotMatch(source, /allowEnrollment:\s*true|accept\(record:|同意して設定のみ/);
+  assert.match(source, /prepareWithoutAudio\(\)[\s\S]+guard active, onTranslationTab[\s\S]+betaConsentMarker[\s\S]+start\(\)/);
+  assert.match(source, /catch AudioRecorder\.RecordingError\.permissionDenied[\s\S]+cancel\(\)\s+microphoneDenied = true/);
+  assert.match(source, /Button\("設定を開く"\)[\s\S]+UIApplication\.openSettingsURLString/);
+  assert.doesNotMatch(read("Control/PhrabitCaptureControl.swift"), /固定サンプル/);
+});
+
 test("signed archive requires exactly the selected mode for both the app and control", () => {
   const variant = "guest-owner-voice";
   for (const deviceOnly of [true, false]) {

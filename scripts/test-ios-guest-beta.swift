@@ -41,6 +41,9 @@ struct GuestBetaTest {
 
     static func main() async throws {
         try checkTabs()
+        #if PHRABIT_ACCOUNT_PILOT
+        try await checkInvitations()
+        #endif
         let store = MemoryKey()
         let provider = SyntheticAttest()
         let nonce = String(repeating: "ab", count: 32)
@@ -210,6 +213,90 @@ struct GuestBetaTest {
         } catch GuestDeviceCheckError.unsupportedKeyState {}
         precondition(store.key == nil && uploads == 1 && registrations == 1 && provider.created == 1)
     }
+
+    #if PHRABIT_ACCOUNT_PILOT
+    static func checkInvitations() async throws {
+        let settings = [
+            "CFBundleVersion": "99.1",
+            "PhrabitTabsOrigin": "https://phrabit-invitefixture-beta-web.vercel.app",
+            "PhrabitGuestAPIOrigin": "https://phrabit-invitefixture-beta-voice.vercel.app",
+            "PhrabitTabsAuthOrigin": "https://aaaaaaaaaaaaaaaaaaaa.supabase.co"
+        ]
+        guard let config = GuestTabsConfiguration(settings: settings) else { fatalError("invitation config") }
+        let nonce = String(repeating: "ab", count: 32)
+        let link = config.web.absoluteString + "/join#" + nonce
+        let installation = String(repeating: "ef", count: 32)
+        let provider = SyntheticAttest()
+        let store = MemoryKey()
+        var calls: [String] = []
+        var admitted = false
+        var allowed = true
+        var interrupt = false
+        let transport: GuestInvitedDevice.Delivery = { url, headers, body in
+            let path = url.lastPathComponent
+            calls.append(path)
+            precondition(url.absoluteString == config.api.absoluteString + "/api/ios/guest/" + path)
+            precondition(headers["X-Phrabit-Installation"] == installation && headers["Content-Type"] == "application/json")
+            let payload = try JSONDecoder().decode([String: String].self, from: body)
+            if path == "admit" {
+                precondition(headers.count == 3 && headers["X-Phrabit-Invitation"] == nonce && store.key == nil)
+                precondition(payload == ["consent": "adults-jp-v1"] && provider.created == 0)
+                if interrupt { allowed = false }
+                return .init(status: admitted ? 200 : 404, body: Data(#"{"status":"admitted"}"#.utf8))
+            }
+            precondition(headers.count == 2 && admitted && allowed)
+            precondition(payload["keyHash"] == String(repeating: "cd", count: 32))
+            if path == "register" {
+                precondition(payload["proof"] != nil)
+                throw URLError(.networkConnectionLost)
+            }
+            if path == "device-check", payload["proof"] != nil {
+                return .init(status: 200, body: Data(#"{"status":"verified"}"#.utf8))
+            }
+            precondition((path == "challenge" && payload["purpose"] == "register") ||
+                         (path == "device-check" && payload["purpose"] == "device-check"))
+            let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(60))
+            let result = ["challengeId": UUID().uuidString.lowercased(), "nonce": nonce, "expiresAt": expires]
+            return .init(status: 200, body: try JSONEncoder().encode(result))
+        }
+        func restart() -> GuestInvitedDevice {
+            GuestInvitedDevice(configuration: config, provider: provider, store: store, deliver: transport)
+        }
+        let device = restart()
+        let consent = { allowed }
+        for invalid in ["https://other.invalid/join#" + nonce, link + "x", config.web.absoluteString + "/join?code=" + nonce] {
+            do {
+                try await device.verify(link: URL(string: invalid), consent: consent)
+                preconditionFailure("Unexpected invitation")
+            } catch GuestBetaTranslation.Failure.unavailable {}
+        }
+        precondition(calls.isEmpty)
+        do {
+            try await device.verify(link: URL(string: link), consent: consent)
+            preconditionFailure("Closed registrations")
+        } catch GuestBetaTranslation.Failure.unavailable {}
+        admitted = true
+        interrupt = true
+        do {
+            try await device.verify(link: URL(string: link), consent: consent)
+            preconditionFailure("Consent withdrawn")
+        } catch is CancellationError {}
+        precondition(calls == ["admit", "admit"] && provider.created == 0 && store.key == nil)
+        interrupt = false
+        allowed = true
+        do {
+            try await device.verify(link: URL(string: link), consent: consent)
+            preconditionFailure("Lost registration reply")
+        } catch let error as URLError where error.code == .networkConnectionLost {}
+        precondition(store.key?.phase == .awaitingConfirmation && provider.created == 1)
+        let original = store.key?.identifier
+        try await restart().verify(link: nil, consent: consent)
+        try await restart().verify(link: nil, consent: consent)
+        precondition(store.key?.phase == .registered && store.key?.identifier == original && provider.created == 1)
+        precondition(calls == ["admit", "admit", "admit", "challenge", "register",
+                                "device-check", "device-check", "device-check", "device-check"])
+    }
+    #endif
 }
 
 @MainActor
@@ -225,6 +312,12 @@ private final class MemoryKey: GuestAttestKeyStore {
         key = new
     }
 }
+
+#if PHRABIT_ACCOUNT_PILOT
+extension MemoryKey: GuestInvitationStore {
+    func installationClaim() throws -> String { String(repeating: "ef", count: 32) }
+}
+#endif
 
 @MainActor
 private final class SyntheticAttest: GuestAttestProvider {

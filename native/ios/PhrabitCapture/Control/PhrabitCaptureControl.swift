@@ -25,7 +25,7 @@ struct PhrabitCaptureControl: ControlWidget {
             }
         }
         .displayName("Phrabit")
-        .description(diagnosticsOnly ? "検証用の接続確認画面を開きます。録音はしません。" : "音声翻訳の録音画面を開きます。試作版の訳文は固定サンプルです。")
+        .description(diagnosticsOnly ? "検証用の接続確認画面を開きます。録音はしません。" : "ロック画面からPhrabitの音声入力を開きます。")
     }
 }
 
