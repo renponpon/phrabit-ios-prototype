@@ -47,6 +47,7 @@ private final class PilotSession: NSObject, ObservableObject, WKNavigationDelega
     private var pending: AccountPrompt?
     private var result: [String: String]?
     private let host = Bundle.main.object(forInfoDictionaryKey: "AccountPreviewHost") as? String ?? ""
+    private let expires = TimeInterval(Bundle.main.object(forInfoDictionaryKey: "AccountPreviewExpires") as? String ?? "") ?? 0
     let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
 
     override init() {
@@ -74,7 +75,8 @@ private final class PilotSession: NSObject, ObservableObject, WKNavigationDelega
 
     private func permits(_ url: URL?) -> Bool {
         guard let url else { return false }
-        return url.scheme == "https" && url.host == host && url.port == nil &&
+        return Date().timeIntervalSince1970 < expires &&
+            url.scheme == "https" && url.host == host && url.port == nil &&
             url.user == nil && url.password == nil &&
             ["/", "/add", "/drill", "/library", "/learning", "/data-safety"].contains(url.path)
     }

@@ -31,6 +31,7 @@ targets:
       properties:
         CFBundleDisplayName: Phrabit検証
         AccountPreviewHost: $(PHRABIT_ACCOUNTS_HOST)
+        AccountPreviewExpires: $(PHRABIT_ACCOUNTS_EXPIRES)
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
