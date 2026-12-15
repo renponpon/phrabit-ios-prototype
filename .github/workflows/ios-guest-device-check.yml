@@ -325,12 +325,30 @@ jobs:
             GuestBeta/GuestBetaTranslation.swift GuestBeta/GuestTabsConfiguration.swift GuestBeta/GuestInvitedDevice.swift \
             ../../../scripts/test-ios-guest-beta.swift -o "$RUNNER_TEMP/invited-device-tests"
           "$RUNNER_TEMP/invited-device-tests"
+          cat > account-tabs.json <<'JSON'
+          {
+            "include": ["guest-tabs.yml"],
+            "targets": {
+              "PhrabitCapture": {
+                "settings": {
+                  "configs": {
+                    "Release": { "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) PHRABIT_ACCOUNT_PILOT" }
+                  }
+                }
+              }
+            }
+          }
+          JSON
+          xcodegen generate --spec account-tabs.json
           derived="$RUNNER_TEMP/account-ui-sdk27"
           xcodebuild -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath "$derived" SWIFT_ACTIVE_COMPILATION_CONDITIONS=PHRABIT_ACCOUNT_PILOT \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           app="$derived/Build/Products/Release-iphoneos/PhrabitCapture.app"
-          test ! -e "$app/_CodeSignature"
+          for bundle in "$app" "$app/PlugIns/PhrabitCaptureControl.appex"; do
+            test "$(plutil -extract DTSDKName raw -o - "$bundle/Info.plist")" = iphoneos27.2
+            test ! -e "$bundle/_CodeSignature"
+            test ! -e "$bundle/embedded.mobileprovision"
+          done
           for key in PhrabitTabsOrigin PhrabitGuestAPIOrigin PhrabitTabsAuthOrigin; do
             test -z "$(plutil -extract "$key" raw -o - "$app/Info.plist")"
           done

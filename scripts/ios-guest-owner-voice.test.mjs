@@ -23,8 +23,21 @@ test("account chooser is a separate unsigned option, bound to the page and chall
   assert.doesNotMatch(sheet, /UserDefaults|UIPasteboard|print\(|URLSession|\.fullName|\.email\?/);
   assert.throws(() => checkOfflineFlags(["PHRABIT_ACCOUNT_PILOT"], "guest-beta", false));
   assert.doesNotMatch(read("guest-tabs.yml"), /PHRABIT_ACCOUNT_PILOT|com\.apple\.developer\.applesignin/);
+});
+
+test("the unsigned pilot flag only affects the release app, not SwiftPM dependencies or the control", () => {
   const workflow = readFileSync(new URL("../.github/workflows/ios-guest-device-check.yml", import.meta.url), "utf8");
-  assert.match(workflow, /SWIFT_ACTIVE_COMPILATION_CONDITIONS=PHRABIT_ACCOUNT_PILOT\s*\\\s+CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO/);
+  const pilot = workflow.split("- name: Compile the isolated account UI")[1];
+  assert.ok(pilot);
+  assert.doesNotMatch(pilot, /SWIFT_ACTIVE_COMPILATION_CONDITIONS\s*=/);
+  const overlay = pilot.match(/cat > account-tabs\.json <<'JSON'\s+([\s\S]*?)\s+JSON\s+xcodegen generate --spec account-tabs\.json/);
+  assert.ok(overlay);
+  const Release = { SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PHRABIT_ACCOUNT_PILOT" };
+  assert.deepEqual(JSON.parse(overlay[1]), {
+    include: ["guest-tabs.yml"],
+    targets: { PhrabitCapture: { settings: { configs: { Release } } } },
+  });
+  assert.match(pilot, /-derivedDataPath "\$derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build/);
 });
 
 test("invitation admission precedes enrollment and only compiles in the isolated pilot", () => {
