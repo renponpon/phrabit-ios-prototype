@@ -72,16 +72,17 @@ struct LabChecks {
             }
         }
         let sentences = cases.map(\.source)
-        func stub(_ outcome: LabOutcome, _ checking: Bool) -> LabReply {
+        func stub(_ outcome: LabOutcome, _ readiness: LabReadiness) -> LabReply {
+            let checking = readiness != .skip
             let trace = LabAttempt(outcome: outcome, startMs: 20, readyMs: checking ? 1 : nil,
-                                   callMs: outcome == .notReady ? nil : 12)
+                                   callMs: outcome == .notReady ? nil : 12, readyChecks: checking ? 1 : nil)
             return LabReply(attempt: trace, text: outcome == .ok ? "Example" : nil)
         }
         let temporary: [LabOutcome] = [.notReady, .empty, .interrupted, .engine]
         for failure in temporary {
             let recovery = LabRecovery()
             var inputs: [String] = []
-            var checks: [Bool] = []
+            var checks: [LabReadiness] = []
             var restarts = 0
             let replies = try await recovery.translate(sentences[0], attempt: { source, check in
                 inputs.append(source)
@@ -89,10 +90,10 @@ struct LabChecks {
                 return stub(inputs.count == 1 ? failure : .ok, check)
             }, restart: { restarts += 1 })
             precondition(replies.map(\.attempt.outcome) == [failure, .ok] && replies.last?.text == "Example")
-            precondition(inputs == [sentences[0], sentences[0]] && checks == [true, true])
+            precondition(inputs == [sentences[0], sentences[0]] && checks == [.once, .recovery])
             precondition(restarts == 1 && !recovery.stopped)
             let later = try await recovery.translate(sentences[1], attempt: { source, check in
-                precondition(!check && source == sentences[1])
+                precondition(check == .skip && source == sentences[1])
                 return stub(.engine, check)
             }, restart: { preconditionFailure("Retry budget exhausted") })
             precondition(later.count == 1 && recovery.stopped)
@@ -103,7 +104,7 @@ struct LabChecks {
             var restarts = 0
             for index in 0..<54 {
                 let replies = try await recovery.translate(sentences[index % sentences.count], attempt: { source, check in
-                    precondition(check && source == sentences[0])
+                    precondition(check != .skip && source == sentences[0])
                     calls += 1
                     return stub(failure, check)
                 }, restart: { restarts += 1 })
@@ -112,19 +113,58 @@ struct LabChecks {
             precondition(recovery.stopped && calls == 1 + restarts)
             precondition(restarts == (temporary.contains(failure) ? 1 : 0))
         }
-        let warming = LabRecovery()
-        var elapsedMs = 0
-        var calls = 0
-        for index in 0..<54 {
-            let sentence = sentences[index % sentences.count]
-            let replies = try await warming.translate(sentence, attempt: { source, check in
-                precondition(source == sentence && check == (index == 0))
-                calls += 1
-                return stub(elapsedMs < 2710 ? .engine : .ok, check)
-            }, restart: { elapsedMs += LabRecovery.delaySeconds * 1000 })
-            precondition(replies.last?.attempt.outcome == .ok && replies.count == (index == 0 ? 2 : 1))
+        let scenarios: [(readyAt: Double, finish: Double, probes: Int)] = [
+            (0, 0, 1), (70, 80, 3), (201, 400, 5), (2710, 3000, 11), (3001, 3000, 11)
+        ]
+        for scenario in scenarios {
+            let warming = LabRecovery()
+            var clock = 0.0
+            var probes = 0
+            var calls = 0
+            var restarts = 0
+            for index in 0..<54 {
+                let sentence = sentences[index % sentences.count]
+                let replies = try await warming.translate(sentence, attempt: { source, check in
+                    precondition(source == sentence)
+                    let result = try await check.check(elapsedMs: { clock }, sleep: { clock += $0 }, probe: {
+                        probes += 1
+                        return clock >= scenario.readyAt
+                    })
+                    guard result.ready else { return stub(.notReady, check) }
+                    calls += 1
+                    return stub(.ok, check)
+                }, restart: { restarts += 1 })
+                if scenario.readyAt > 3000 {
+                    precondition(replies.count == (index == 0 ? 2 : 0))
+                } else {
+                    precondition(replies.last?.attempt.outcome == .ok)
+                }
+            }
+            precondition(clock == scenario.finish && probes == scenario.probes)
+            precondition(restarts == (scenario.readyAt == 0 ? 0 : 1))
+            precondition(warming.stopped == (scenario.readyAt > 3000) && calls == (warming.stopped ? 0 : 54))
         }
-        precondition(calls == 55 && !warming.stopped)
+        var slowClock = 0.0
+        let slow = try await LabReadiness.recovery.check(elapsedMs: { slowClock }, sleep: { delay in
+            precondition(delay == 150)
+            slowClock += delay
+        }, probe: {
+            if slowClock == 0 { slowClock += 250; return false }
+            return true
+        })
+        precondition(slow.ready && slow.checks == 2 && slowClock == 400)
+        var probesBeforeCancel = 0
+        do {
+            _ = try await LabReadiness.recovery.check(elapsedMs: { 0 }, sleep: { _ in
+                throw CancellationError()
+            }, probe: {
+                probesBeforeCancel += 1
+                return false
+            })
+            preconditionFailure("Readiness cancellation swallowed")
+        } catch is CancellationError {
+            precondition(probesBeforeCancel == 1)
+        }
         let nextLanguage = LabRecovery()
         for outcome in [LabOutcome.noText, .ok, .unidentified, .noText] {
             let replies = try await nextLanguage.translate(sentences[0], attempt: { _, check in
@@ -212,17 +252,18 @@ struct LabChecks {
         precondition(decoded.scores?.count == 120 && decoded.diagnostic == scores.prefix(12).map(\.raw))
         precondition(decoded.rows.first?.reading == row.reading && decoded.rows.first?.reviewMs == row.reviewMs)
         precondition(decoded.rows.first?.decision?.reading?.text == share.reading?.text)
-        let initial = LabAttempt(outcome: .notReady, startMs: 20, readyMs: 2, callMs: nil)
-        let final = LabAttempt(outcome: .ok, startMs: 3022, readyMs: 1, callMs: 30)
+        let initial = LabAttempt(outcome: .notReady, startMs: 20, readyMs: 2, callMs: nil, readyChecks: 1)
+        let final = LabAttempt(outcome: .ok, startMs: 22, readyMs: 81, callMs: 30, readyChecks: 2)
         var recovered = row
         recovered.attempts = [initial, final]
-        precondition(final.endMs - initial.startMs == 3033)
+        precondition(final.endMs - initial.startMs == 113)
         precondition(LabReading.warmReviewTimes([recovered, row, recovered]) == [0.3])
-        let later = LabAttempt(outcome: .ok, startMs: 4000, readyMs: 1, callMs: 30)
+        let later = LabAttempt(outcome: .ok, startMs: 4000, readyMs: 1, callMs: 30, readyChecks: 1)
         let control = LabRepeat(language: row.language, id: row.id, attempt: later, sameText: true)
         let diagnostic = LabReport(cases: cases + study.extras, rows: [recovered], scores: scores, repeats: [control])
         let saved = try JSONDecoder().decode(LabReport.self, from: JSONEncoder().encode(diagnostic))
-        precondition(saved.schema == "phrabit-offline-quality-2" && saved.rows.first?.recovered == true)
+        precondition(saved.schema == "phrabit-offline-quality-3" && saved.rows.first?.recovered == true)
+        precondition(saved.rows.first?.attempts?.last?.readyChecks == 2)
         precondition(saved.rows.first?.attempts?.first?.outcome == .notReady && saved.repeats?.first?.sameText == true)
         precondition(decoded.repeats == nil && decoded.rows.first?.attempts == nil)
         print("Offline quality: 118 scheduled examples and 120 separate reading checks; local rules and export OK.")

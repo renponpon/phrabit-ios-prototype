@@ -240,6 +240,9 @@ private struct StartupResults: View {
                         if let retried = group.first(where: { $0.attempts?.count == 2 }),
                            let attempts = retried.attempts {
                             Text("再試行：\(attempts[0].outcome.title) → \(attempts[1].outcome.title)")
+                            if let checks = attempts[1].readyChecks, let duration = attempts[1].readyMs {
+                                Text("準備の再確認：\(checks)回・待ち時間込み \(duration, specifier: "%.0f") ms")
+                            }
                         }
                         if let control = repeats.first(where: { $0.language == first.language }) {
                             Text("先頭の文を再確認：" + (control.sameText.map { $0 ? "同じ訳" : "異なる訳" } ?? control.attempt.outcome.title))

@@ -116,6 +116,7 @@ struct LabAttempt: Codable {
     let startMs: Double
     let readyMs: Double?
     let callMs: Double?
+    var readyChecks: Int? = nil
 
     var endMs: Double { startMs + (readyMs ?? 0) + (callMs ?? 0) }
 }
@@ -132,19 +133,44 @@ struct LabRepeat: Codable {
     let sameText: Bool?
 }
 
+enum LabReadiness {
+    case skip, once, recovery
+
+    @MainActor
+    func check(elapsedMs: () -> Double, sleep: (Double) async throws -> Void,
+               probe: () async throws -> Bool) async throws -> (ready: Bool, checks: Int) {
+        guard self != .skip else { return (true, 0) }
+        let checkpoints = self == .recovery ? [0, 80, 200, 400, 700, 1100, 1550, 2000, 2500, 3000] : [0]
+        var checks = 0
+        for checkpoint in checkpoints {
+            try Task.checkCancellation()
+            if checkpoint > 0 {
+                let remaining = Double(checkpoint) - elapsedMs()
+                guard remaining > 0 else { continue }
+                try await sleep(remaining)
+                try Task.checkCancellation()
+            }
+            checks += 1
+            let ready = try await probe()
+            try Task.checkCancellation()
+            if ready { return (true, checks) }
+        }
+        return (false, checks)
+    }
+}
+
 @MainActor
 final class LabRecovery {
-    static let delaySeconds = 3
     private var started = false
     private var retried = false
     private var previousInputError = false
     private(set) var stopped = false
 
-    func translate(_ source: String, attempt: (String, Bool) async throws -> LabReply,
+    func translate(_ source: String, attempt: (String, LabReadiness) async throws -> LabReply,
                    restart: () async throws -> Void) async throws -> [LabReply] {
         try Task.checkCancellation()
         guard !stopped else { return [] }
-        var reply = try await attempt(source, !started)
+        var reply = try await attempt(source, started ? .skip : .once)
         started = true
         var replies = [reply]
         try Task.checkCancellation()
@@ -152,7 +178,7 @@ final class LabRecovery {
             retried = true
             try await restart()
             try Task.checkCancellation()
-            reply = try await attempt(source, true)
+            reply = try await attempt(source, .recovery)
             replies.append(reply)
             try Task.checkCancellation()
         }
@@ -233,7 +259,7 @@ struct LabReport: Codable {
     let repeats: [LabRepeat]?
 
     init(cases: [LabCase], rows: [LabReading], scores: [LabPronunciation]? = nil, repeats: [LabRepeat]? = nil) {
-        schema = scores == nil ? "phrabit-offline-2" : repeats == nil ? "phrabit-offline-quality-1" : "phrabit-offline-quality-2"
+        schema = scores == nil ? "phrabit-offline-2" : repeats == nil ? "phrabit-offline-quality-1" : "phrabit-offline-quality-3"
         pathState = "unsatisfied"
         sources = cases.map(\.source)
         diagnostic = scores?.prefix(LabReading.probes.count).map(\.raw) ?? LabReading.sampleReadings()

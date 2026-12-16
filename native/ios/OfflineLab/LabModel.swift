@@ -218,19 +218,29 @@ final class LabModel: ObservableObject {
         runMeasurement(quality, englishFirst: englishFirst)
     }
 
-    private func attempt(_ source: String, checkReady: Bool, since origin: UInt64) async throws -> LabReply {
+    private func attempt(_ source: String, readiness: LabReadiness, since origin: UInt64) async throws -> LabReply {
         try checkIsolation()
         guard let engine = translation else { throw LabIssue.translation }
         let startMs = elapsed(origin)
         var readyMs: Double?
-        if checkReady {
+        var readyChecks: Int?
+        if readiness != .skip {
             let start = DispatchTime.now().uptimeNanoseconds
-            let ready = await engine.isReady
+            let result = try await readiness.check(elapsedMs: { self.elapsed(start) }, sleep: { delay in
+                try await Task.sleep(for: .milliseconds(delay))
+            }, probe: {
+                try self.checkIsolation()
+                let ready = await engine.isReady
+                try self.checkIsolation()
+                return ready
+            })
             readyMs = elapsed(start)
+            readyChecks = result.checks
             try checkIsolation()
-            if !ready {
-                return LabReply(attempt: LabAttempt(outcome: .notReady, startMs: startMs, readyMs: readyMs, callMs: nil),
-                                text: nil)
+            if !result.ready {
+                let trace = LabAttempt(outcome: .notReady, startMs: startMs, readyMs: readyMs,
+                                       callMs: nil, readyChecks: readyChecks)
+                return LabReply(attempt: trace, text: nil)
             }
         }
         let start = DispatchTime.now().uptimeNanoseconds
@@ -249,18 +259,16 @@ final class LabModel: ObservableObject {
             outcome = LabOutcome.failure(error)
         }
         try checkIsolation()
-        return LabReply(attempt: LabAttempt(outcome: outcome, startMs: startMs, readyMs: readyMs, callMs: callMs),
-                        text: text)
+        let trace = LabAttempt(outcome: outcome, startMs: startMs, readyMs: readyMs,
+                               callMs: callMs, readyChecks: readyChecks)
+        return LabReply(attempt: trace, text: text)
     }
 
-    private func restart(_ target: LabTarget, mode: LabMode) async throws {
+    private func restart(_ target: LabTarget, mode: LabMode) throws {
         try checkIsolation()
         translation?.cancel()
-        translation = nil
-        message = target.title + "の準備を再確認します。\(LabRecovery.delaySeconds)秒後に同じ文で1回だけ再試行します…"
+        message = target.title + "の準備を確認中です。準備が整い次第、同じ文で1回だけ再試行します…"
         watchForStalls()
-        try await Task.sleep(for: .seconds(LabRecovery.delaySeconds))
-        try checkIsolation()
         translation = session(target, mode)
     }
 
@@ -303,14 +311,14 @@ final class LabModel: ObservableObject {
                     } else if translation != nil {
                         let replies: [LabReply]
                         if study != nil {
-                            replies = try await recovery.translate(example.source, attempt: { source, checkReady in
-                                try await self.attempt(source, checkReady: checkReady, since: origin)
+                            replies = try await recovery.translate(example.source, attempt: { source, readiness in
+                                try await self.attempt(source, readiness: readiness, since: origin)
                             }, restart: {
-                                try await self.restart(target, mode: round.mode)
+                                try self.restart(target, mode: round.mode)
                             })
                             traces = replies.map(\.attempt)
                         } else {
-                            replies = [try await attempt(example.source, checkReady: false, since: origin)]
+                            replies = [try await attempt(example.source, readiness: .skip, since: origin)]
                         }
                         if let reply = replies.last, let value = reply.text {
                             status = "ok"
@@ -343,7 +351,7 @@ final class LabModel: ObservableObject {
                    let original = rows[firstIndex].text {
                     watchForStalls()
                     message = target.title + "の先頭の文をもう一度確認しています…"
-                    let control = try await attempt(example.source, checkReady: true, since: origin)
+                    let control = try await attempt(example.source, readiness: .once, since: origin)
                     repeats.append(LabRepeat(language: round.language, id: example.id, attempt: control.attempt,
                                              sameText: control.text.map { $0 == original }))
                 }
