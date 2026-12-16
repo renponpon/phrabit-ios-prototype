@@ -47,8 +47,40 @@ struct LabChecks {
         let correct = LabReading.score(decoded.diagnostic)
         print("macOS Foundation diagnostic only: \(correct)/\(probes.count) context readings; not an iPhone result.")
         try checkQuality(cases)
+        try await checkAvailability()
         try await checkRecovery(cases)
         print("Offline lab: corpus, schedule, statistics and export checks passed.")
+    }
+
+    @MainActor
+    static func checkAvailability() async throws {
+        let scenarios: [([LabAvailability], Double)] = [
+            ([.installed], 0), ([.missing], 0), ([.unsupported, .installed], 200),
+            ([.unsupported, .missing], 200), ([.unsupported, .unsupported, .installed], 700),
+            ([.unsupported, .unsupported, .unsupported], 700)
+        ]
+        for (expected, duration) in scenarios {
+            var clock = 0.0
+            var remaining = expected
+            let states = try await LabAvailability.history(recheck: true, elapsedMs: { clock },
+                sleep: { clock += $0 }, probe: { remaining.removeFirst() })
+            precondition(states == expected && clock == duration)
+        }
+        let legacy = try await LabAvailability.history(recheck: false, elapsedMs: { 0 },
+            sleep: { _ in preconditionFailure("Unexpected delay") }, probe: { .unsupported })
+        precondition(legacy == [.unsupported])
+        var probes = 0
+        do {
+            _ = try await LabAvailability.history(recheck: true, elapsedMs: { 0 },
+                sleep: { _ in throw CancellationError() }, probe: {
+                    probes += 1
+                    return .unsupported
+                })
+            preconditionFailure("Availability cancellation swallowed")
+        } catch is CancellationError {
+            precondition(probes == 1)
+        }
+        print("Offline availability: immediate, recovered, missing, unsupported and cancellation passed.")
     }
 
     @MainActor
@@ -256,13 +288,15 @@ struct LabChecks {
         let final = LabAttempt(outcome: .ok, startMs: 22, readyMs: 81, callMs: 30, readyChecks: 2)
         var recovered = row
         recovered.attempts = [initial, final]
+        recovered.availability = [.installed]
         precondition(final.endMs - initial.startMs == 113)
         precondition(LabReading.warmReviewTimes([recovered, row, recovered]) == [0.3])
         let later = LabAttempt(outcome: .ok, startMs: 4000, readyMs: 1, callMs: 30, readyChecks: 1)
         let control = LabRepeat(language: row.language, id: row.id, attempt: later, sameText: true)
         let diagnostic = LabReport(cases: cases + study.extras, rows: [recovered], scores: scores, repeats: [control])
         let saved = try JSONDecoder().decode(LabReport.self, from: JSONEncoder().encode(diagnostic))
-        precondition(saved.schema == "phrabit-offline-quality-3" && saved.rows.first?.recovered == true)
+        precondition(saved.schema == "phrabit-offline-quality-4" && saved.rows.first?.recovered == true)
+        precondition(saved.rows.first?.availability == [.installed])
         precondition(saved.rows.first?.attempts?.last?.readyChecks == 2)
         precondition(saved.rows.first?.attempts?.first?.outcome == .notReady && saved.repeats?.first?.sameText == true)
         precondition(decoded.repeats == nil && decoded.rows.first?.attempts == nil)

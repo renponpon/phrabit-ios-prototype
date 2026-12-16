@@ -133,14 +133,36 @@ struct LabRepeat: Codable {
     let sameText: Bool?
 }
 
+enum LabAvailability: String, Codable {
+    case installed, missing, unsupported
+
+    @MainActor
+    static func history(recheck: Bool, elapsedMs: () -> Double, sleep: (Double) async throws -> Void,
+                        probe: () async throws -> Self) async throws -> [Self] {
+        var states: [Self] = []
+        let policy: LabReadiness = recheck ? .language : .once
+        _ = try await policy.check(elapsedMs: elapsedMs, sleep: sleep) {
+            let state = try await probe()
+            states.append(state)
+            return state != .unsupported
+        }
+        return states
+    }
+}
+
 enum LabReadiness {
-    case skip, once, recovery
+    case skip, once, recovery, language
 
     @MainActor
     func check(elapsedMs: () -> Double, sleep: (Double) async throws -> Void,
                probe: () async throws -> Bool) async throws -> (ready: Bool, checks: Int) {
-        guard self != .skip else { return (true, 0) }
-        let checkpoints = self == .recovery ? [0, 80, 200, 400, 700, 1100, 1550, 2000, 2500, 3000] : [0]
+        let checkpoints: [Int]
+        switch self {
+        case .skip: return (true, 0)
+        case .once: checkpoints = [0]
+        case .language: checkpoints = [0, 200, 700]
+        case .recovery: checkpoints = [0, 80, 200, 400, 700, 1100, 1550, 2000, 2500, 3000]
+        }
         var checks = 0
         for checkpoint in checkpoints {
             try Task.checkCancellation()
@@ -209,6 +231,7 @@ struct LabReading: Codable {
     var decision: LabDecision? = nil
     var reviewMs: Double? = nil
     var attempts: [LabAttempt]? = nil
+    var availability: [LabAvailability]? = nil
 
     var recovered: Bool { attempts?.count == 2 && status == "ok" }
 
@@ -259,7 +282,7 @@ struct LabReport: Codable {
     let repeats: [LabRepeat]?
 
     init(cases: [LabCase], rows: [LabReading], scores: [LabPronunciation]? = nil, repeats: [LabRepeat]? = nil) {
-        schema = scores == nil ? "phrabit-offline-2" : repeats == nil ? "phrabit-offline-quality-1" : "phrabit-offline-quality-3"
+        schema = scores == nil ? "phrabit-offline-2" : repeats == nil ? "phrabit-offline-quality-1" : "phrabit-offline-quality-4"
         pathState = "unsatisfied"
         sources = cases.map(\.source)
         diagnostic = scores?.prefix(LabReading.probes.count).map(\.raw) ?? LabReading.sampleReadings()

@@ -288,8 +288,21 @@ final class LabModel: ObservableObject {
                 guard let target = LabTarget(rawValue: round.language) else { throw LabIssue.translation }
                 watchForStalls()
                 let setupStart = DispatchTime.now().uptimeNanoseconds
-                let availability = await installed(target, round.mode)
+                let history = try await LabAvailability.history(recheck: study != nil, elapsedMs: {
+                    self.elapsed(setupStart)
+                }, sleep: { delay in
+                    self.message = target.title + "の利用可否を再確認しています…"
+                    try await Task.sleep(for: .milliseconds(delay))
+                }, probe: {
+                    try self.checkIsolation()
+                    let state = await self.installed(target, round.mode)
+                    try self.checkIsolation()
+                    if state == .installed { return .installed }
+                    if state == .supported { return .missing }
+                    return .unsupported
+                })
                 try checkIsolation()
+                guard let availability = history.last else { throw LabIssue.translation }
                 translation = availability == .installed ? session(target, round.mode) : nil
                 let setupMs = elapsed(setupStart)
                 let recovery = LabRecovery()
@@ -300,7 +313,7 @@ final class LabModel: ObservableObject {
                         watchForStalls()
                         message = "\(rows.count + 1) / \(count)　\(target.title)・\(round.mode.title)"
                     }
-                    var status = availability == .supported ? "missing" : "unsupported"
+                    var status = availability.rawValue
                     var text: String?
                     var pinyin: String?
                     var milliseconds: Double?
@@ -336,7 +349,8 @@ final class LabModel: ObservableObject {
                     try checkIsolation()
                     var row = LabReading(id: example.id, language: round.language, mode: round.mode, first: index == 0,
                         status: status, setupMs: index == 0 ? setupMs : nil, translationMs: milliseconds,
-                        pinyinMs: readingMs, text: text, reading: pinyin, attempts: traces)
+                        pinyinMs: readingMs, text: text, reading: pinyin, attempts: traces,
+                        availability: study != nil && index == 0 ? history : nil)
                     if let study, let text {
                         let reviewStart = DispatchTime.now().uptimeNanoseconds
                         row.decision = try study.review(source: example.source, language: round.language,

@@ -232,6 +232,9 @@ private struct StartupResults: View {
                 let target = LabTarget(rawValue: first.language)?.title ?? first.language
                 VStack(alignment: .leading, spacing: 5) {
                     Text("\(target)　\(acquired) / \(group.count) 件取得").font(.headline)
+                    if let checks = first.availability, checks.count > 1, let duration = first.setupMs {
+                        Text("言語の利用可否：\(checks.count)回確認・準備に \(duration, specifier: "%.0f") ms")
+                    }
                     if let initial = first.attempts?.first {
                         Text("先頭：\(initial.outcome.title)")
                         if let success = group.first(where: { $0.status == "ok" })?.attempts?.last {
@@ -251,7 +254,7 @@ private struct StartupResults: View {
                             Text("失敗：\(reason.title)・未実施 \(skipped) 件").foregroundStyle(.orange)
                         }
                     } else {
-                        Text(first.status == "missing" ? "言語データが必要です" : "非対応のため未実施").foregroundStyle(.orange)
+                        Text(first.status == "missing" ? "言語データが必要です" : "言語を利用できるか確認できず、翻訳は行いませんでした。").foregroundStyle(.orange)
                     }
                 }.font(.footnote)
             }
