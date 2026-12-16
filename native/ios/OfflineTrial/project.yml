@@ -1,0 +1,65 @@
+name: PhrabitOfflineTrial
+options:
+  deploymentTarget:
+    iOS: "27.0"
+  developmentLanguage: ja
+targets:
+  PhrabitOfflineTrial:
+    type: application
+    platform: iOS
+    sources:
+      - ../OfflineLab/LabApp.swift
+      - ../OfflineLab/LabCore.swift
+      - ../OfflineLab/LabModel.swift
+      - ../OfflineLab/LabSpeech.swift
+      - ../OfflineLab/LabQuality.swift
+      - ../OfflineLab/Cases.json
+      - ../OfflineLab/QualityChecks.json
+      - TrialSamples.json
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - TrialBenchmark.swift
+      - path: ../OfflineLab/Quality.js
+        buildPhase: resources
+      - path: Meaning.js
+        buildPhase: resources
+      - path: StudyNotes.js
+        buildPhase: resources
+      - TrialCore.swift
+      - TrialDeck.swift
+      - TrialSession.swift
+      - TrialTranslator.swift
+      - TrialSpeech.swift
+      - TrialSpeechPolicy.swift
+      - TrialShortcut.swift
+      - TrialScreen.swift
+      - TrialStudyViews.swift
+      - ../PhrabitCapture/App/Assets.xcassets
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PHRABIT_FIXED_LAB PHRABIT_OFFLINE_TRIAL"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.offlinetrial
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Trial-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit 比較
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        NSMicrophoneUsageDescription: 話した日本語を端末内で翻訳するため、最長14.8秒録音します。録音は認識用に開いた時点で削除し、外部へ送りません。
+        NSSpeechRecognitionUsageDescription: 音声から日本語を端末内で認識します。クラウド音声認識には切り替えません。
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+schemes:
+  PhrabitOfflineTrial:
+    build:
+      targets:
+        PhrabitOfflineTrial: all

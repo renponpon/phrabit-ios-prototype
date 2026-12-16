@@ -17,7 +17,11 @@ private struct FixedReport: FileDocument {
 @main
 struct PhrabitOfflineLab: App {
     var body: some Scene {
+        #if PHRABIT_OFFLINE_TRIAL
+        WindowGroup { TrialScreen { LabScreen() }.preferredColorScheme(.dark) }
+        #else
         WindowGroup { LabScreen().preferredColorScheme(.dark) }
+        #endif
     }
 }
 

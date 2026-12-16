@@ -1,0 +1,146 @@
+import Foundation
+import JavaScriptCore
+
+enum TrialIssue: String, LocalizedError {
+    case unavailable = "この言語を利用できません。言語の準備状況をご確認ください。"
+    case missing = "翻訳データが未準備です。右上のメニューから言語を準備してください。"
+    case input = "日本語を短く区切って入力してください。"
+    case timeout = "処理に時間がかかっています。入力を残して中止しました。"
+    case response = "端末内で翻訳できませんでした。入力を確認してもう一度お試しください。"
+    case rules = "訳文の確認機能を読み込めません。ドリルには追加していません。"
+    case review = "意味を確かめてから、使う表現を選んでください。"
+    case persistence = "保存内容を開けないため、上書きせずに停止しました。"
+    case space = "保存できませんでした。空き容量を確認してください。"
+    case limit = "この試作の保存上限です。不要なカードを削除してください。"
+    case locked = "端末の準備が必要です。翻訳画面から一度「音声」をお試しください。"
+
+    var errorDescription: String? { rawValue }
+}
+
+struct TrialNote: Codable, Equatable {
+    enum Kind: String, Codable { case matched, hint, none }
+    let usage: String
+    let reply: String?
+    let replyJapanese: String?
+    let confidence: Kind
+
+    static let empty = TrialNote(usage: "", reply: nil, replyJapanese: nil, confidence: .none)
+
+    var isValid: Bool {
+        guard usage.count <= 512 else { return false }
+        switch confidence {
+        case .matched:
+            guard let reply, let replyJapanese else { return false }
+            return !usage.isEmpty && (1...512).contains(reply.count) && (1...512).contains(replyJapanese.count)
+        case .hint: return !usage.isEmpty && reply == nil && replyJapanese == nil
+        case .none: return usage.isEmpty && reply == nil && replyJapanese == nil
+        }
+    }
+}
+
+struct TrialPhrase: Codable, Equatable {
+    let source: String
+    let language: String
+    let text: String
+    let reading: String?
+    let note: TrialNote
+
+    var isValid: Bool {
+        !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        source.utf16.count <= 500 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        text.utf16.count <= 2048 && (reading?.utf16.count ?? 0) <= 4096 &&
+        ["en", "zh", "traditional"].contains(language) && (language != "en" || reading == nil) && note.isValid
+    }
+
+    func matches(_ other: Self) -> Bool {
+        source == other.source && language == other.language && text == other.text
+    }
+}
+
+struct TrialAnswer {
+    let source: String
+    let language: String
+    let original: String
+    let decision: LabDecision
+    private(set) var selected: Int?
+
+    var requiresChoice: Bool { decision.topic != nil || decision.prompt != nil || !decision.options.isEmpty }
+    var confirmed: Bool { !requiresChoice || selected != nil }
+    var text: String {
+        if let selected, selected > 0 { return decision.options[selected - 1].text }
+        return original
+    }
+    var reading: String? {
+        guard language != "en" else { return nil }
+        if let selected, selected > 0 { return decision.options[selected - 1].reading }
+        guard decision.reading?.uncertain.isEmpty == true else { return nil }
+        return decision.reading?.text
+    }
+
+    init(source: String, language: String, original: String, decision: LabDecision) {
+        self.source = source
+        self.language = language
+        self.original = original
+        self.decision = decision
+    }
+
+    mutating func choose(_ index: Int) {
+        guard requiresChoice && (0...decision.options.count).contains(index) else { return }
+        selected = index
+    }
+}
+
+final class TrialRules {
+    private let runtime: JSContext
+    private let meaning: JSValue
+    private let notes: JSValue
+
+    init(directory: URL) throws {
+        guard let context = JSContext() else { throw TrialIssue.rules }
+        func module(_ name: String) throws -> JSValue {
+            let script = try String(contentsOf: directory.appendingPathComponent(name + ".js"), encoding: .utf8)
+            guard let program = context.evaluateScript(script), context.exception == nil, program.isObject else {
+                throw TrialIssue.rules
+            }
+            return program
+        }
+        let base = try module("Quality")
+        let factory = try module("Meaning")
+        guard let checker = factory.call(withArguments: [base]), context.exception == nil, checker.isObject else {
+            throw TrialIssue.rules
+        }
+        runtime = context
+        meaning = checker
+        notes = try module("StudyNotes")
+    }
+
+    private func invoke<Value: Decodable>(_ engine: JSValue, _ name: String, _ arguments: [String]) throws -> Value {
+        runtime.exception = nil
+        guard let output = engine.invokeMethod(name, withArguments: arguments), runtime.exception == nil,
+              output.isString, let json = output.toString(), json.utf8.count <= 65536,
+              let result = try? JSONDecoder().decode(Value.self, from: Data(json.utf8)) else {
+            throw TrialIssue.rules
+        }
+        return result
+    }
+
+    func review(_ source: String, language: String, translation: String) throws -> TrialAnswer {
+        let value = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, source.utf16.count <= 500, !value.isEmpty, value.utf16.count <= 2048,
+              ["en", "zh", "traditional"].contains(language) else { throw TrialIssue.response }
+        let reading = language == "en" ? "" : LabReading.mandarin(value) ?? ""
+        let decision: LabDecision = try invoke(meaning, "review", [source, language, value, reading])
+        return TrialAnswer(source: source, language: language, original: value, decision: decision)
+    }
+
+    func phrase(_ answer: TrialAnswer) throws -> TrialPhrase {
+        guard answer.confirmed else { throw TrialIssue.review }
+        let result: TrialNote? = answer.selected == 0 ? nil :
+            try? invoke(notes, "explain", [answer.source, answer.language, answer.text])
+        let note = result.flatMap { $0.isValid ? $0 : nil } ?? .empty
+        let phrase = TrialPhrase(source: answer.source, language: answer.language, text: answer.text,
+                                 reading: answer.reading, note: note)
+        guard phrase.isValid else { throw TrialIssue.response }
+        return phrase
+    }
+}

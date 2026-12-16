@@ -1,0 +1,309 @@
+import AVFoundation
+import SwiftUI
+import Translation
+
+extension Color {
+    static let ink = Color(red: 21/255, green: 28/255, blue: 45/255)
+    static let panel = Color(red: 38/255, green: 49/255, blue: 73/255)
+    static let iris = Color(red: 143/255, green: 155/255, blue: 1)
+    static let mist = Color(red: 216/255, green: 221/255, blue: 1)
+}
+
+struct TrialButton: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.subheadline.bold())
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(primary ? Color.ink : Color.mist)
+            .background(primary ? Color.iris : Color.ink.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+            .opacity(enabled ? configuration.isPressed ? 0.75 : 1 : 0.5)
+    }
+}
+
+@MainActor
+struct TrialScreen<Lab: View>: View {
+    @StateObject private var model = TrialSession()
+    @Environment(\.scenePhase) private var scene
+    @State private var obscured = false
+    let lab: () -> Lab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if !model.message.isEmpty {
+                Text(model.message).font(.footnote).foregroundStyle(Color.mist)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 10)
+                    .accessibilityAddTraits(.isStaticText)
+            }
+            switch model.tab {
+            case .home: TrialHome(model: model)
+            case .practice: TrialPractice(model: model)
+            case .library: TrialLibrary(model: model)
+            }
+            tabs
+        }
+        .foregroundStyle(.white).tint(Color.iris)
+        .background(Color.ink.ignoresSafeArea())
+        .sheet(item: $model.presented) { panel in
+            switch panel {
+            case .setup: TrialSetup(model: model)
+            case .benchmark: TrialBenchmarkScreen()
+            case .lab: lab()
+            }
+        }
+        .onChange(of: scene, initial: true) { _, state in
+            obscured = state != .active
+            model.scene(state)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: TrialLaunch.notification)) { _ in model.handleShortcut() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               type == AVAudioSession.InterruptionType.began.rawValue,
+               model.phase == .recording || model.phase == .starting {
+                model.cancel("マイクが中断されたため録音を破棄しました。")
+            }
+        }
+        .overlay { if obscured { Color.ink.ignoresSafeArea() } }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("Phrabit").font(.title3.bold())
+            Text("フレービット").font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            Button { model.presented = .setup } label: {
+                Text("端末内").font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
+                    .foregroundStyle(Color.mist).background(Color.panel, in: Capsule())
+            }.disabled(!model.idle)
+            Menu {
+                Button("言語と音声の準備") { model.presented = .setup }
+                Button("新しい48文を一括測定") { model.presented = .benchmark }
+                Button("従来の比較") { model.presented = .lab }
+            } label: {
+                Image(systemName: "line.3.horizontal").font(.title3.bold())
+                    .frame(width: 38, height: 44).foregroundStyle(Color.mist)
+            }.disabled(!model.idle).accessibilityLabel("設定")
+        }.padding(.leading, 16).padding(.trailing, 10).padding(.bottom, 6)
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 8) {
+            ForEach(TrialTab.allCases, id: \.self) { tab in
+                let selected = model.tab == tab
+                Button { model.changeTab(tab) } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: tab.symbol).font(.system(size: 20, weight: .semibold)).frame(height: 24)
+                        Text(tab.rawValue).font(.footnote.bold())
+                    }
+                    .foregroundStyle(selected ? Color.ink : Color.mist)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .background(selected ? Color.iris : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }.padding(.horizontal, 16).padding(.top, 12)
+    }
+}
+
+@MainActor
+struct TrialLanguage: View {
+    @ObservedObject var model: TrialSession
+    var body: some View {
+        Menu {
+            ForEach(LabTarget.allCases, id: \.rawValue) { language in
+                Button(language.title) { model.changeLanguage(language) }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(model.target == .zh ? "中国語" : model.target.title)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.body.bold()).foregroundStyle(Color.mist)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }.disabled(!model.idle).accessibilityLabel("翻訳先言語、" + model.target.title)
+    }
+}
+
+@MainActor
+private struct TrialSetup: View {
+    @ObservedObject var model: TrialSession
+    @AppStorage("OfflineTrial.allowQuickCapture") private var quickCapture = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button("比較用に3言語と音声認識を一括準備") { model.prepareLanguage(all: true) }
+                        .fontWeight(.semibold)
+                    TrialLanguage(model: model)
+                    Button("日本語 → " + model.target.title + " を準備") { model.prepareLanguage() }
+                    Button("日本語の音声認識を準備") { model.prepareSpeech() }
+                } header: {
+                    Text("初回のみ・通信できる場所で")
+                } footer: {
+                    Text("一括準備では英語・簡体字・繁体字と音声認識のデータを取得します。準備だけでは録音しません。認識・翻訳は端末内で行います。")
+                }.disabled(!model.idle)
+                if !model.idle {
+                    ProgressView(model.message.isEmpty ? model.phase.rawValue : model.message)
+                    Button("中止", role: .cancel) { model.cancel() }
+                } else if !model.message.isEmpty {
+                    Text(model.message)
+                }
+                Section("ロック画面から使う") {
+                    Toggle("ショートカットで録音を開始", isOn: $quickCapture)
+                    Text("先に翻訳画面で「音声」を押し、マイクを許可してください。ショートカット「端末で話して翻訳」から開いた時だけ、認証後に録音します。通常起動では録音しません。").font(.footnote)
+                }
+                Section("この比較版について") {
+                    Text("中国語の読みは普通話です。訳と読みは候補なので、大切な内容は相手にも確認してください。")
+                    Text("所要時間はアプリが指示を受けてから計測します。起動前の待ち時間や画面の描画は含みません。")
+                    Text("「ドリルに追加」した内容と練習記録だけを比較版に保存します。普段のPhrabitとの同期やバックアップはありません。")
+                }.font(.footnote)
+            }
+            .navigationTitle("言語と音声").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
+            .translationTask(model.preparation) { session in await model.download(session) }
+            .onDisappear { if !model.idle { model.cancel() } }
+        }
+    }
+}
+
+@MainActor
+private struct TrialHome: View {
+    @ObservedObject var model: TrialSession
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 16) {
+                    editor.id("editor")
+                    if let answer = model.answer, model.idle {
+                        TrialResult(model: model, answer: answer) {
+                            proxy.scrollTo("editor", anchor: .top)
+                            editing = true
+                        }.id("result")
+                    }
+                }.padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: model.phase) { _, phase in
+                if phase != .idle { editing = false }
+                if phase == .idle && model.answer != nil { proxy.scrollTo("result", anchor: .top) }
+            }
+        }
+    }
+
+    private var editor: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("日本語").font(.body.bold()).foregroundStyle(Color.ink)
+                    .frame(maxWidth: .infinity, minHeight: 40).background(Color.iris, in: RoundedRectangle(cornerRadius: 12))
+                Image(systemName: "arrow.right").foregroundStyle(Color.mist)
+                TrialLanguage(model: model)
+            }.padding(.horizontal, 16).padding(.vertical, 10).background(Color.ink.opacity(0.65))
+            VStack(spacing: 10) {
+                HStack {
+                    Text("日本語").font(.body.bold())
+                    Spacer()
+                    Button("消去") { model.edit("") }.disabled(!model.idle || model.input.isEmpty).font(.subheadline)
+                }
+                TextField("日本語を入力", text: Binding(get: { model.input }, set: { model.edit($0) }), axis: .vertical)
+                    .focused($editing).disabled(!model.idle).font(.title2).lineLimit(3...7)
+                    .autocorrectionDisabled().frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                    .accessibilityLabel("翻訳する日本語")
+                if let start = model.recordingStart {
+                    TimelineView(.periodic(from: start, by: 0.1)) { clock in
+                        let seconds = min(14.8, max(0, clock.date.timeIntervalSince(start)))
+                        HStack {
+                            Label("録音中", systemImage: "waveform").foregroundStyle(.pink)
+                            Spacer()
+                            Text("\(seconds, specifier: "%.1f") / 14.8 秒").monospacedDigit()
+                        }.font(.footnote.bold())
+                        ProgressView(value: seconds, total: 14.8)
+                    }
+                } else if !model.idle {
+                    ProgressView(model.phase.rawValue).font(.footnote)
+                }
+            }.padding(20)
+            HStack(spacing: 0) {
+                if model.idle {
+                    action("例文", "text.bubble") { model.edit("この近くに地下鉄の駅はありますか？") }
+                    action("翻訳", "paperplane") { model.submit() }
+                        .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    action("音声", "mic") { model.beginVoice() }
+                } else {
+                    action("キャンセル", "xmark") { model.cancel() }
+                    if model.phase == .recording {
+                        action("停止して翻訳", "stop.fill") { model.finishVoice() }
+                            .background(Color.iris.opacity(0.22))
+                    }
+                }
+            }.background(Color.ink.opacity(0.28))
+        }.background(Color.panel.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 28))
+    }
+
+    private func action(_ title: String, _ icon: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.title2)
+                Text(title).font(.footnote.bold())
+            }.frame(maxWidth: .infinity, minHeight: 80).contentShape(Rectangle())
+        }.tint(Color.mist)
+    }
+}
+
+@MainActor
+private struct TrialResult: View {
+    @ObservedObject var model: TrialSession
+    let answer: TrialAnswer
+    let rephrase: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if model.automaticStop { Text("14.8秒で自動停止しました。").font(.footnote) }
+            Text(answer.source).font(.body).foregroundStyle(Color.mist)
+            Text(model.target.title).font(.footnote.bold()).foregroundStyle(Color.mist)
+            if answer.confirmed {
+                Text(answer.text).font(.title.bold()).textSelection(.enabled)
+                if let reading = answer.reading {
+                    Text(reading).foregroundStyle(Color.mist).textSelection(.enabled)
+                } else if answer.language != "en" {
+                    Text("読みを確かめられないため、ピンインは表示・保存しません。").font(.footnote)
+                }
+            }
+            if answer.requiresChoice {
+                Text(answer.decision.prompt ?? "使う表現の意味を確認してください。")
+                    .font(.subheadline.bold()).foregroundStyle(.yellow)
+                candidate(0, label: "元の訳を確認して使う", text: answer.original)
+                ForEach(answer.decision.options.indices, id: \.self) { index in
+                    let item = answer.decision.options[index]
+                    candidate(index + 1, label: item.label, text: item.text)
+                }
+                Button("日本語を言い換える", action: rephrase)
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+            Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
+                .buttonStyle(TrialButton(primary: true))
+                .disabled(!answer.confirmed || model.isSaved || model.deck == nil)
+            Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            .background(Color.panel.opacity(0.8), in: RoundedRectangle(cornerRadius: 26))
+    }
+
+    private func candidate(_ index: Int, label: String, text: String) -> some View {
+        Button { model.choose(index) } label: {
+            HStack {
+                Image(systemName: answer.selected == index ? "checkmark.circle.fill" : "circle")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(label).font(.subheadline.bold())
+                    Text(text).font(.subheadline)
+                }.multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }.padding(12).background(Color.ink.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
+        }.tint(Color.mist)
+    }
+}

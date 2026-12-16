@@ -1,0 +1,128 @@
+import Foundation
+
+enum TrialSpeechIssue: String, LocalizedError {
+    case unavailable = "この端末では日本語の音声認識を利用できません。"
+    case missing = "先に日本語の音声認識データを準備してください。"
+    case preparation = "音声認識データを準備できませんでした。もう一度お試しください。"
+    case denied = "マイクを使えません。設定でマイクの使用を許可してください。"
+    case busy = "音声の処理中です。完了してからお試しください。"
+    case capture = "録音を開始できませんでした。マイクを確認してください。"
+    case empty = "認識する録音がありません。もう一度話してください。"
+    case silent = "声を聞き取れませんでした。もう一度話してください。"
+    case storage = "録音を安全に処理できませんでした。もう一度お試しください。"
+    case recognition = "日本語を認識できませんでした。もう一度話してください。"
+
+    var errorDescription: String? { rawValue }
+}
+
+@MainActor
+final class TrialSpeechPolicy {
+    enum Action { case prepare, begin, recognize }
+    private enum Phase { case idle, preparing, starting, recording, recognizing }
+
+    private static weak var owner: TrialSpeechPolicy?
+    private var phase = Phase.idle
+    private var current: UUID?
+    private let reset: () -> Void
+
+    static var isIdle: Bool { owner == nil }
+
+    init(reset: @escaping () -> Void) {
+        self.reset = reset
+    }
+
+    func check(_ ticket: UUID) throws {
+        try Task.checkCancellation()
+        guard current == ticket else { throw CancellationError() }
+    }
+
+    func discard() {
+        guard Self.owner === self else { return }
+        current = nil
+        phase = .idle
+        Self.owner = nil
+        reset()
+    }
+
+    private func discard(ifCurrent ticket: UUID) {
+        if current == ticket { discard() }
+    }
+
+    func run<Value: Sendable>(_ action: Action, _ work: @MainActor (UUID) async throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        guard Self.isIdle || Self.owner === self else { throw TrialSpeechIssue.busy }
+        let fallback: TrialSpeechIssue
+        switch (phase, action) {
+        case (.idle, .prepare):
+            phase = .preparing
+            fallback = .preparation
+        case (.idle, .begin):
+            phase = .starting
+            fallback = .capture
+        case (.recording, .recognize):
+            phase = .recognizing
+            fallback = .recognition
+        case (.idle, .recognize):
+            throw TrialSpeechIssue.empty
+        default:
+            throw TrialSpeechIssue.busy
+        }
+
+        let ticket = UUID()
+        Self.owner = self
+        current = ticket
+        do {
+            let value = try await withTaskCancellationHandler {
+                try check(ticket)
+                return try await work(ticket)
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.discard(ifCurrent: ticket)
+                }
+            }
+            try check(ticket)
+            if action == .begin {
+                phase = .recording
+            } else {
+                discard()
+            }
+            return value
+        } catch {
+            let cancelled = current != ticket || Task.isCancelled
+            discard(ifCurrent: ticket)
+            if cancelled { throw CancellationError() }
+            throw (error as? TrialSpeechIssue) ?? fallback
+        }
+    }
+}
+
+enum TrialSpeechAudio {
+    static func hasSignal(_ samples: UnsafeBufferPointer<Float>) -> Bool {
+        var count = 0
+        for sample in samples where sample.isFinite && abs(sample) > 0.0005 {
+            count += 1
+            if count >= 16 { return true }
+        }
+        return false
+    }
+
+    static func transcript(_ text: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { throw TrialSpeechIssue.silent }
+        return trimmed
+    }
+
+    static func removeOrphans(in directory: URL) throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: directory.path) else { return }
+        let root = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard root.isDirectory == true, root.isSymbolicLink == false else { throw TrialSpeechIssue.storage }
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for file in files where file.pathExtension == "caf" {
+            guard UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil else { continue }
+            let flags = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard flags.isRegularFile == true, flags.isSymbolicLink == false else { continue }
+            try manager.removeItem(at: file)
+        }
+    }
+}

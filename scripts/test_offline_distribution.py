@@ -186,11 +186,103 @@ class ComparisonTests(unittest.TestCase):
             self.assertTrue(unrelated.exists())
             self.assertFalse(package.exists() or package.with_suffix(".sha256").exists())
 
+    def test_speech_requires_explicit_selection_and_the_same_reviewed_pilot_context(self):
+        values = {**self.env, "OFFLINE_EDITION": "local-speech"}
+        lab.validate_context(values, "verify")
+        lab.validate_context(values, "sign")
+        for key, invalid in (("OWNER_ONLY", "false"), ("OFFLINE_EDITION", "voice"),
+                             ("REVIEWED_SHA", "c" * 40), ("GITHUB_REF", "refs/heads/feature"),
+                             ("IOS_APP_PROFILE_BASE64", "wrong"), ("IOS_ACCOUNTS_HOST", "unexpected")):
+            with self.assertRaises(lab.PilotError):
+                lab.validate_context({**values, key: invalid}, "sign")
+        args = lab.build_args(Path("work"), "8.1", trial=True)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER=com.phrabit.accounts", args)
+        self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS=PHRABIT_FIXED_LAB PHRABIT_OFFLINE_TRIAL", args)
+        self.assertIn("PhrabitOfflineTrial", args)
+        self.assertNotIn("-allowProvisioningUpdates", args)
+        self.assertNotIn("PhrabitOfflineTrial", lab.build_args(Path("work"), "8.1"))
+
+    def test_speech_requires_both_purpose_strings_and_no_additional_permissions(self):
+        info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP,
+                "NSMicrophoneUsageDescription": "端末内で14.8秒以内", "NSSpeechRecognitionUsageDescription": "端末内でのみ認識"}
+        lab.check_info(info, "4.1", trial=True)
+        with self.assertRaises(lab.PilotError):
+            lab.check_info(info, "4.1")
+        for key in lab.MIC_KEYS:
+            with self.assertRaises(lab.PilotError):
+                lab.check_info({**info, key: ""}, "4.1", trial=True)
+        for key in lab.BLOCKED_KEYS - lab.MIC_KEYS | {"UIFileSharingEnabled", "NSCameraUsageDescription"}:
+            with self.assertRaises(lab.PilotError):
+                lab.check_info({**info, key: True}, "4.1", trial=True)
+        for key, other in (("CFBundleIdentifier", "com.phrabit.app"), ("CFBundleExecutable", lab.APP)):
+            with self.assertRaises(lab.PilotError):
+                lab.check_info({**info, key: other}, "4.1", trial=True)
+
+    def test_missing_components_cloud_symbols_and_privacy_changes_stop_the_speech_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP,
+                    "NSMicrophoneUsageDescription": "端末内で14.8秒以内", "NSSpeechRecognitionUsageDescription": "端末内でのみ認識"}
+            (app / "Info.plist").write_bytes(plistlib.dumps(info))
+            for name in ("Cases.json", "QualityChecks.json", "Quality.js"):
+                (app / name).write_bytes((lab.LAB / name).read_bytes())
+            for name in lab.TRIAL_FILES:
+                (app / name).write_bytes((lab.TRIAL / name).read_bytes())
+            executable = app / lab.TRIAL_APP
+            body = b"Translation.framework Speech.framework AVAudioRecorder AppIntents.framework"
+            executable.write_bytes(body)
+            with self.assertRaises(lab.PilotError):
+                lab.inspect_app(app, "4.1", trial=True)
+            manifest = plistlib.loads((lab.TRIAL / "PrivacyInfo.xcprivacy").read_bytes())
+            for change in ({"NSPrivacyTracking": True}, {"NSPrivacyCollectedDataTypes": ["audio"]},
+                           {"NSPrivacyAccessedAPITypes": []}, {"NSPrivacyTrackingDomains": ["example.invalid"]}):
+                with self.assertRaises(lab.PilotError):
+                    lab.check_privacy({**manifest, **change})
+            (app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps(manifest))
+            lab.inspect_app(app, "4.1", trial=True)
+            for extra in (b"URLSession", b"NWConnection", b"WKWebView", b"SFSpeechRecognizer", b"X-Phrabit-"):
+                executable.write_bytes(body + extra)
+                with self.assertRaises(lab.PilotError):
+                    lab.inspect_app(app, "4.1", trial=True)
+            executable.write_bytes(b"Translation.framework")
+            with self.assertRaises(lab.PilotError):
+                lab.inspect_app(app, "4.1", trial=True)
+            executable.write_bytes(body)
+            for name in lab.TRIAL_FILES:
+                (app / name).write_bytes(b"altered")
+                with self.assertRaises(lab.PilotError):
+                    lab.inspect_app(app, "4.1", trial=True)
+                (app / name).write_bytes((lab.TRIAL / name).read_bytes())
+
+    def test_speech_upload_uses_only_its_package_after_an_owner_recheck(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(lab.sys, "platform", "darwin"), \
+                mock.patch.object(lab.pilot, "upload") as submit, mock.patch.object(lab.os, "umask"):
+            values = {**self.env, "OFFLINE_EDITION": "local-speech", "RUNNER_TEMP": folder}
+            runner = Path(folder).resolve()
+            prior = runner / "offline-comparison.ipa"
+            current = runner / "offline-voice-trial.ipa"
+            prior.write_bytes(b"fixed")
+            current.write_bytes(b"speech")
+            with mock.patch.dict(os.environ, values, clear=True):
+                with self.assertRaises(lab.PilotError):
+                    lab.main("upload")
+                submit.assert_not_called()
+            with mock.patch.dict(os.environ, {**values, "CHECKED_AUDIENCE": values["GITHUB_SHA"]}, clear=True):
+                lab.main("upload")
+                submit.assert_called_once_with(current)
+                lab.main("clean")
+            self.assertEqual(prior.read_bytes(), b"fixed")
+            self.assertFalse(current.exists())
+
     def test_new_workflow_is_separate_and_does_not_auto_assign(self):
         folder = Path(__file__).resolve().parents[1] / ".github/workflows"
         flow = (folder / "ios-offline-testflight.yml").read_text(encoding="utf-8")
         before, internal = flow.split("  internal:\n")
         self.assertNotIn("secrets.", before)
+        self.assertIn("default: fixed", before)
+        self.assertIn("inputs.edition == 'local-speech'", before)
+        self.assertIn("TrialChecks.swift", before)
+        self.assertIn("OFFLINE_EDITION: $" + "{{ inputs.edition }}", before)
         self.assertNotRegex(flow, r"upload-artifact|pull_request:|push:|schedule:|allowProvisioningUpdates")
         self.assertEqual(flow.count("runs-on: xcode-27"), 2)
         for required in ("needs: verify", "environment: ios-testflight", "inputs.owner_only &&",
