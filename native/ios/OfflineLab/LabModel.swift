@@ -30,7 +30,9 @@ final class LabModel: ObservableObject {
     let cases: [LabCase]
     private let japanese = Locale.Language(identifier: "ja")
     private let monitor = NWPathMonitor()
+    #if !PHRABIT_FIXED_LAB
     private let speech = LabSpeech()
+    #endif
     private var work: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var run = UUID()
@@ -108,7 +110,9 @@ final class LabModel: ObservableObject {
         work = nil
         translation?.cancel()
         translation = nil
+        #if !PHRABIT_FIXED_LAB
         speech.discard()
+        #endif
         preparation = nil
         phase = .idle
         message = reason
@@ -123,30 +127,57 @@ final class LabModel: ObservableObject {
     func prepare(_ target: LabTarget) {
         guard phase == .idle else { return }
         run = UUID()
+        let ticket = run
         phase = .preparing
-        message = target.title + "を準備しています…"
-        preparation = .init(source: japanese, target: target.language, preferredStrategy: .lowLatency)
+        ready.remove(target.rawValue)
+        message = target.title + "の準備状況を確認しています…"
+        work = Task { await self.checkLanguages(target, ticket: ticket, canPrepare: true) }
     }
 
-    func download(_ session: TranslationSession) async {
-        guard phase == .preparing, let configuration = preparation,
-              configuration.target == session.targetLanguage, !Task.isCancelled else { return }
-        let ticket = run
-        let target = LabTarget.allCases.first { $0.language == session.targetLanguage }
-        do {
-            try await session.prepareTranslation()
-            try Task.checkCancellation()
-            guard run == ticket else { return }
-            if let target { ready.insert(target.rawValue) }
-            message = "翻訳の準備ができました。"
-        } catch {
-            guard run == ticket else { return }
-            message = "この言語を準備できませんでした。端末の対応状況を確認してください。"
+    private func checkLanguages(_ target: LabTarget, ticket: UUID, canPrepare: Bool) async {
+        let fast = await installed(target, .fast)
+        let quality = await installed(target, .quality)
+        guard run == ticket, phase == .preparing, !Task.isCancelled else { return }
+        work = nil
+        if fast == .supported || quality == .supported {
+            let missing: LabMode = fast == .supported ? .fast : .quality
+            let label = target.title + "・" + missing.title
+            if canPrepare {
+                message = label + "を準備しています…"
+                preparation = .init(source: japanese, target: target.language, preferredStrategy: missing.strategy)
+                return
+            }
+            message = label + "はまだ準備できていません。接続したまま、少し待って同じ言語をもう一度押してください。"
+        } else if fast == .installed && quality == .installed {
+            ready.insert(target.rawValue)
+            message = target.title + "の両方式を準備できました。"
+        } else {
+            message = target.title + "には非対応の方式があります。使える方式だけ測定します。"
         }
         preparation = nil
         phase = .idle
     }
 
+    func download(_ session: TranslationSession) async {
+        guard phase == .preparing, let configuration = preparation, !Task.isCancelled else { return }
+        let ticket = run
+        guard configuration.target == session.targetLanguage,
+              let target = LabTarget.allCases.first(where: { $0.language == configuration.target }) else {
+            cancel("準備する言語を確認できませんでした。")
+            return
+        }
+        do {
+            try await session.prepareTranslation()
+            try Task.checkCancellation()
+            guard run == ticket else { return }
+            await checkLanguages(target, ticket: ticket, canPrepare: false)
+        } catch {
+            guard run == ticket else { return }
+            cancel("この言語を準備できませんでした。通信・空き容量・端末の対応状況を確認してください。")
+        }
+    }
+
+    #if !PHRABIT_FIXED_LAB
     func prepareSpeech() {
         guard phase == .idle else { return }
         message = "日本語の音声認識を準備しています…"
@@ -157,6 +188,7 @@ final class LabModel: ObservableObject {
             return "日本語の音声認識を準備できました。"
         }
     }
+    #endif
 
     private func installed(_ target: LabTarget, _ mode: LabMode) async -> LanguageAvailability.Status {
         let availability = LanguageAvailability(preferredStrategy: mode.strategy)
@@ -240,6 +272,7 @@ final class LabModel: ObservableObject {
         }
     }
 
+    #if !PHRABIT_FIXED_LAB
     func beginVoice() {
         guard phase == .idle, offline == true else { return }
         message = "録音の準備中…"
@@ -279,4 +312,5 @@ final class LabModel: ObservableObject {
             return "停止から認識 \(Int(recognition)) ms ／ 翻訳・読みまで合計 \(Int(elapsed(startTime))) ms"
         }
     }
+    #endif
 }

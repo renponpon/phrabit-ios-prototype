@@ -1,0 +1,95 @@
+name: Offline comparison - Accounts Pilot only
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        type: string
+        required: true
+        description: Full reviewed main SHA
+      owner_only:
+        type: boolean
+        required: true
+        default: false
+        description: Request approval to sign and upload the fixed-text comparison for the existing internal pilot
+      owner_stamp:
+        type: string
+        required: false
+        description: Commit-bound digest of the verified pilot audience, never an email address or token
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-accounts-only
+  cancel-in-progress: false
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  REVIEWED_SHA: ${{ inputs.expected_commit }}
+  OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
+
+jobs:
+  verify:
+    if: ${{ github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test fixed cases, release boundaries and simulated audiences
+        run: |
+          set -euo pipefail
+          python3 -B scripts/test_account_distribution.py
+          python3 -B scripts/test_offline_distribution.py
+          node --test scripts/offline-owner.test.mjs
+          cd native/ios/OfflineLab
+          xcrun swiftc -parse-as-library LabCore.swift LabChecks.swift -o "$RUNNER_TEMP/offline-checks"
+          "$RUNNER_TEMP/offline-checks"
+      - name: Build the fixed-text pilot and the original comparison without signing
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          python3 -B scripts/offline_distribution.py verify
+          cd native/ios/OfflineLab
+          xcodebuild -project PhrabitOfflineLab.xcodeproj -scheme PhrabitOfflineLab -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/unsigned-original" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+  internal:
+    needs: verify
+    if: ${{ inputs.owner_only && inputs.owner_stamp != '' && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    environment: ios-testflight
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare only the fixed-text pilot
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          python3 -B scripts/offline_distribution.py project
+      - name: Sign and verify the archive and internal-only IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_ACCOUNTS_PROFILE_BASE64: ${{ secrets.IOS_ACCOUNTS_PROFILE_BASE64 }}
+          IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: python3 -B scripts/offline_distribution.py sign
+      - name: Recheck the sole tester before uploading only to TestFlight
+        env:
+          OWNER_STAMP: ${{ inputs.owner_stamp }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          checked="$(node scripts/offline-owner.mjs)"
+          test "$checked" = "$GITHUB_SHA"
+          CHECKED_AUDIENCE="$checked" python3 -B scripts/offline_distribution.py upload
+      - name: Remove the temporary package
+        if: ${{ always() }}
+        run: python3 -B scripts/offline_distribution.py clean

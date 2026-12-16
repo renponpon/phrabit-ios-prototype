@@ -27,7 +27,9 @@ private struct LabScreen: View {
     @Environment(\.scenePhase) private var scene
     @State private var exporting = false
     @State private var exportMessage = ""
+    #if !PHRABIT_FIXED_LAB
     @State private var showVoice = false
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -40,7 +42,9 @@ private struct LabScreen: View {
                 preparation
                 measurement
                 results
+                #if !PHRABIT_FIXED_LAB
                 voice
+                #endif
                 cards
             }
             .navigationTitle("Phrabit 比較")
@@ -64,17 +68,19 @@ private struct LabScreen: View {
                           systemImage: model.ready.contains(target.rawValue) ? "checkmark.circle" : "arrow.down.circle")
                 }
             }
+            #if !PHRABIT_FIXED_LAB
             Button { model.prepareSpeech() } label: {
                 Label("日本語の音声認識（任意）", systemImage: model.ready.contains("speech") ? "checkmark.circle" : "waveform")
             }
-            Text("必要な言語だけダウンロードします。準備済みならそのまま次へ。繁体字は普通話の表記で、広東語ではありません。")
+            #endif
+            Text("3つの言語ボタンで速度優先と品質優先の準備を確認します。繁体字は普通話の表記で、広東語ではありません。")
                 .font(.footnote)
         }.disabled(model.phase != .idle)
     }
 
     @ViewBuilder private var measurement: some View {
         Section("2　機内モードにして Wi-Fi もオフ") {
-            Text("英語と簡体字は各30文、繁体字はマカオの4文。速度優先・品質優先を順に試します。端末によっては同じモデルが使われます。")
+            Text("英語と簡体字は各30文、繁体字はマカオの4文。速度優先・品質優先で計128件を試します。端末によっては同じモデルが使われます。")
             Button("固定文を一括比較（マイクなし）") {
                 exportMessage = ""
                 model.measure()
@@ -129,12 +135,13 @@ private struct LabScreen: View {
                 Text("普通話の多音字：\(LabReading.score(report.diagnostic)) / \(LabReading.probes.count) 箇所が参考読みに一致")
                 Text("多音字は訳文とは別の固定例で判定しています。").font(.footnote)
                 Button("固定文の結果をファイルに保存") { exporting = true }.disabled(model.phase != .idle)
-                Text("「このiPhone内」を選んでください。音声試験の内容・数値は含みません。").font(.footnote)
+                Text("「このiPhone内」を選んでください。固定文の結果だけを保存します。").font(.footnote)
                 if !exportMessage.isEmpty { Text(exportMessage) }
             }
         }
     }
 
+    #if !PHRABIT_FIXED_LAB
     @ViewBuilder private var voice: some View {
         Section("3　任意の音声試験") {
             Toggle("端末内でマイクを試す", isOn: $showVoice).disabled(model.phase != .idle)
@@ -158,6 +165,7 @@ private struct LabScreen: View {
             }
         }
     }
+    #endif
 
     @ViewBuilder private var cards: some View {
         Section("言語未準備でも開ける例文・校正前") {

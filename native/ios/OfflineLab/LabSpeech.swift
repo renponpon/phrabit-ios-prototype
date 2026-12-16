@@ -1,17 +1,22 @@
-import AVFoundation
-import Speech
+import Foundation
 
 enum LabIssue: String, LocalizedError {
+    #if !PHRABIT_FIXED_LAB
     case unavailable = "この端末の日本語音声認識は利用できません。"
     case missing = "日本語の音声認識データを先に準備してください。"
     case denied = "マイクを使えません。設定で許可してください。"
     case stopped = "録音を終了し破棄しました。14.8秒以内に停止してください。"
     case silent = "日本語を認識できませんでした。録音は残していません。"
+    #endif
     case disconnected = "通信の状態が変わったため中止しました。"
     case translation = "この言語は未準備または非対応です。"
 
     var errorDescription: String? { rawValue }
 }
+
+#if !PHRABIT_FIXED_LAB
+import AVFoundation
+import Speech
 
 @MainActor
 final class LabSpeech {
@@ -121,3 +126,4 @@ final class LabSpeech {
         }
     }
 }
+#endif

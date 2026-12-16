@@ -121,6 +121,11 @@ def sign(temp, package):
     version = take("GITHUB_RUN_NUMBER") + "." + take("GITHUB_RUN_ATTEMPT")
     require(re.fullmatch(r"[1-9][0-9]{0,3}\.[1-9][0-9]?", version), "build number")
     expires = str(int(time.time()) + 7 * 86400)
+    sign_pilot_package(temp, package, team, lambda uuid: build(temp, host, expires, version, team, uuid))
+    print("Verified internal-only account build " + version)
+
+
+def sign_pilot_package(temp, package, team, create_archive):
     certificate = temp / "distribution.p12"
     certificate.write_bytes(base64.b64decode(take("IOS_SIGNING_CERTIFICATE_BASE64"), validate=True))
     password = take("IOS_SIGNING_CERTIFICATE_PASSWORD")
@@ -146,11 +151,10 @@ def sign(temp, package):
             "-T", "/usr/bin/codesign", "-T", "/usr/bin/security", stage="certificate import")
         run("security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-k", unlock, keychain)
         run("security", "list-keychains", "-d", "user", "-s", keychain, *previous)
-        ipa = build(temp, host, expires, version, team, uuid)
+        ipa = create_archive(uuid)
         require(not package.exists(), "duplicate IPA")
         shutil.copyfile(ipa, package)
         package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
-    print("Verified internal-only account build " + version)
 
 
 def upload(package):
