@@ -1,0 +1,142 @@
+import Foundation
+
+struct LabCase: Codable, Identifiable {
+    struct Reply: Codable {
+        let en: String
+        let zh: String
+        let traditional: String
+        let reading: String
+        let meaning: String
+    }
+
+    struct Card: Codable {
+        let usage: String
+        let reply: Reply
+        let en: String
+        let zh: String
+        let traditional: String
+        let reading: String
+    }
+
+    let id: String
+    let source: String
+    let check: String
+    let group: String
+    let card: Card?
+
+    static func load(_ data: Data) throws -> [Self] {
+        let cases = try JSONDecoder().decode([Self].self, from: data)
+        guard cases.count == 30, Set(cases.map(\.id)).count == cases.count,
+              cases.filter({ $0.group == "macau" }).count == 4,
+              cases.filter({ $0.group == "school" }).count == 4,
+              Set(cases.map(\.source)).count == cases.count,
+              cases.filter({ $0.group == "archive" }).count == 10,
+              cases.filter({ $0.group == "holdout" }).count == 12,
+              cases.allSatisfy({ ($0.card == nil) == ["archive", "holdout"].contains($0.group) }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return cases
+    }
+}
+
+enum LabMode: String, Codable, CaseIterable {
+    case fast, quality
+
+    var title: String { self == .fast ? "速度優先" : "品質優先" }
+}
+
+struct LabRound {
+    let language: String
+    let mode: LabMode
+    let examples: [LabCase]
+
+    static func schedule(_ cases: [LabCase]) -> [Self] {
+        let trial = cases.filter { $0.card != nil }
+        let macau = cases.filter { $0.group == "macau" }
+        let archive = cases.filter { $0.group == "archive" }
+        let ordered = trial + archive + cases.filter { $0.group == "holdout" }
+        return [
+            Self(language: "en", mode: .fast, examples: ordered),
+            Self(language: "zh", mode: .quality, examples: ordered),
+            Self(language: "en", mode: .quality, examples: ordered),
+            Self(language: "zh", mode: .fast, examples: ordered),
+            Self(language: "traditional", mode: .fast, examples: macau),
+            Self(language: "traditional", mode: .quality, examples: macau)
+        ]
+    }
+}
+
+struct LabReading: Codable {
+    let id: String
+    let language: String
+    let mode: LabMode
+    let first: Bool
+    let status: String
+    let setupMs: Double?
+    let translationMs: Double?
+    let pinyinMs: Double?
+    let text: String?
+    let reading: String?
+
+
+    static let probes = [
+        ("我得等下一班车。", 1, "děi"), ("我只想换一张票。", 1, "zhǐ"),
+        ("我还没还书。", 3, "huán"), ("我得先去排队。", 1, "děi"),
+        ("我想请一天假。", 5, "jià"), ("这家银行几点关门？", 3, "háng"),
+        ("今天不行。", 3, "xíng"), ("我要重新订票。", 2, "chóng"),
+        ("我还没还书。", 1, "hái"), ("请把书还给我。", 3, "huán"),
+        ("我只要两个。", 1, "zhǐ"), ("两只猫。", 1, "zhī")
+    ]
+
+    static func sampleReadings() -> [String?] {
+        probes.map { mandarin($0.0) }
+    }
+
+    static func score(_ values: [String?]) -> Int {
+        guard values.count == probes.count else { return 0 }
+        var correct = 0
+        for (probe, result) in zip(probes, values) {
+            let latin = result?.lowercased().precomposedStringWithCanonicalMapping ?? ""
+            let tokens = latin.split(whereSeparator: { !$0.isLetter })
+            if tokens.indices.contains(probe.1) && String(tokens[probe.1]) == probe.2 { correct += 1 }
+        }
+        return correct
+    }
+
+    static func mandarin(_ text: String) -> String? {
+        text.applyingTransform(.mandarinToLatin, reverse: false)
+    }
+}
+
+struct LabReport: Codable {
+    let schema: String
+    let pathState: String
+    let sources: [String]
+    let diagnostic: [String?]
+    let rows: [LabReading]
+
+    init(cases: [LabCase], rows: [LabReading]) {
+        schema = "phrabit-offline-2"
+        pathState = "unsatisfied"
+        sources = cases.map(\.source)
+        diagnostic = LabReading.sampleReadings()
+        self.rows = rows
+    }
+
+    func common(_ mode: LabMode, cases: [LabCase]) -> [Double] {
+        let identifiers = Set(cases.filter { $0.group == "archive" }.map(\.id))
+        return rows.filter { $0.mode == mode && $0.status == "ok" && !$0.first &&
+            $0.language != "traditional" && identifiers.contains($0.id) }.compactMap(\.translationMs)
+    }
+
+    static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        return (sorted[(values.count - 1) / 2] + sorted[values.count / 2]) / 2
+    }
+
+    static func p90(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        return values.sorted()[Int(ceil(Double(values.count) * 0.9)) - 1]
+    }
+}

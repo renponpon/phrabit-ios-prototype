@@ -1,0 +1,294 @@
+[
+  {
+    "id": "fragment",
+    "source": "全てのチップ",
+    "check": "名詞句のまま全量を保持。文脈のない多義語は一つの訳に固定して採点しない。",
+    "group": "archive"
+  },
+  {
+    "id": "return",
+    "source": "彼に渡すのではなく、私に返してください。",
+    "check": "彼ではなく私に、単なる受け渡しではなく返却。",
+    "group": "archive"
+  },
+  {
+    "id": "experience",
+    "source": "前にもここで買ったことがあります。",
+    "check": "ここで以前にも買った経験。「あそこ」に変えない。",
+    "group": "archive"
+  },
+  {
+    "id": "frequency",
+    "source": "毎週ではなく、隔週でお願いします。",
+    "check": "毎週ではなく2週間に1回。週に2回と混同させない。",
+    "group": "archive"
+  },
+  {
+    "id": "quantity",
+    "source": "全部で二つです。二人に一つずつではありません。",
+    "check": "合計2個。2人に1個ずつの配分を否定。",
+    "group": "archive"
+  },
+  {
+    "id": "deadline",
+    "source": "すぐ対応できますが、今日中に完了できるという意味ではありません。",
+    "check": "着手できるが今日の完了は保証しない。",
+    "group": "archive"
+  },
+  {
+    "id": "housing",
+    "source": "鍵を部屋の中に置いたまま、ドアを閉めてしまいました。",
+    "check": "鍵は中。誤って閉めたが施錠や締め出しを断定しない。",
+    "group": "archive"
+  },
+  {
+    "id": "request",
+    "source": "窓側の席が空いたら、移ってもいいですか？",
+    "check": "空いた場合に自分が移る許可を求める。",
+    "group": "archive"
+  },
+  {
+    "id": "plans",
+    "source": "誘ってくれてありがとう。でも今回は遠慮しておきます。",
+    "check": "感謝と今回の辞退。今後も誘わないで、という意味にしない。",
+    "group": "archive"
+  },
+  {
+    "id": "work",
+    "source": "この件はまだ決定ではないので、社外には伝えないでください。",
+    "check": "未決定。共有禁止は社外が対象。",
+    "group": "archive"
+  },
+  {
+    "id": "essay",
+    "source": "レポートは金曜日までですか、それとも金曜日に出すんですか？",
+    "check": "金曜までと金曜当日の違いを残す。",
+    "group": "school",
+    "card": {
+      "en": "Is the report due by Friday, or do we have to hand it in on Friday?",
+      "zh": "报告是最迟周五交，还是必须周五当天交？",
+      "traditional": "報告是最遲週五交，還是必須週五當天交？",
+      "reading": "bào gào shì zuì chí zhōu wǔ jiāo, hái shì bì xū zhōu wǔ dāng tiān jiāo?",
+      "usage": "締切日と提出日の指定を区別したいとき。",
+      "reply": {
+        "en": "We’ll collect it on Friday.",
+        "zh": "我们星期五当天收。",
+        "traditional": "我們星期五當天收。",
+        "reading": "wǒ men xīng qī wǔ dāng tiān shōu.",
+        "meaning": "金曜当日に回収します。"
+      }
+    }
+  },
+  {
+    "id": "club",
+    "source": "部活の見学だけでもいいですか？",
+    "check": "入部の約束をせず見学だけの許可を求める。",
+    "group": "school",
+    "card": {
+      "en": "Would it be okay if I just watched a club session?",
+      "zh": "我可以只旁观社团活动吗？",
+      "traditional": "我可以只旁觀社團活動嗎？",
+      "reading": "wǒ kě yǐ zhǐ páng guān shè tuán huó dòng ma?",
+      "usage": "入部を決める前に見学を頼みたいとき。",
+      "reply": {
+        "en": "Sure, just watch for now.",
+        "zh": "可以，先看看吧。",
+        "traditional": "可以，先看看吧。",
+        "reading": "kě yǐ, xiān kàn kan ba.",
+        "meaning": "もちろん、まずは見てみてください。"
+      }
+    }
+  },
+  {
+    "id": "curfew",
+    "source": "寮の門限は平日も週末も同じですか？",
+    "check": "寮の門限。平日と週末の比較。",
+    "group": "school",
+    "card": {
+      "en": "Is the dorm curfew the same on weekdays and weekends?",
+      "zh": "宿舍平日和周末的门禁时间一样吗？",
+      "traditional": "宿舍平日和週末的門禁時間一樣嗎？",
+      "reading": "sù shè píng rì hé zhōu mò de mén jìn shí jiān yī yàng ma?",
+      "usage": "寮に入ったばかりで、曜日別のルールを聞くとき。",
+      "reply": {
+        "en": "No, you can come back a bit later on weekends.",
+        "zh": "不一样，周末可以晚一点回来。",
+        "traditional": "不一樣，週末可以晚一點回來。",
+        "reading": "bù yī yàng, zhōu mò kě yǐ wǎn yī diǎn huí lái.",
+        "meaning": "違います。週末は少し遅くても大丈夫です。"
+      }
+    }
+  },
+  {
+    "id": "repeat",
+    "source": "最後のところだけ、もう少しゆっくり言ってもらえますか？",
+    "check": "最後だけをややゆっくり再度言ってもらう。",
+    "group": "school",
+    "card": {
+      "en": "Could you repeat just the last part a little more slowly?",
+      "zh": "可以只把最后那部分再说一遍，说得稍微慢一点吗？",
+      "traditional": "可以只把最後那部分再說一遍，說得稍微慢一點嗎？",
+      "reading": "kě yǐ zhǐ bǎ zuì hòu nà bù fen zài shuō yī biàn, shuō de shāo wēi màn yī diǎn ma?",
+      "usage": "聞き取れなかった箇所だけを、もう一度お願いするとき。",
+      "reply": {
+        "en": "Sure, I’ll say it again.",
+        "zh": "好的，我再说一遍。",
+        "traditional": "好的，我再說一遍。",
+        "reading": "hǎo de, wǒ zài shuō yī biàn.",
+        "meaning": "はい、もう一度言います。"
+      }
+    }
+  },
+  {
+    "id": "currency",
+    "source": "これは香港ドルですか、マカオパタカですか？",
+    "check": "香港ドルとマカオパタカの二択。他通貨に置き換えない。",
+    "group": "macau",
+    "card": {
+      "en": "Is this in Hong Kong dollars or Macanese patacas?",
+      "zh": "这是港币还是澳门元？",
+      "traditional": "這是港幣還是澳門元？",
+      "reading": "zhè shì gǎng bì hái shì ào mén yuán?",
+      "usage": "値札を見せて、表示通貨を確かめたいとき。",
+      "reply": {
+        "en": "It’s in Macanese patacas.",
+        "zh": "这是澳门元。",
+        "traditional": "這是澳門元。",
+        "reading": "zhè shì ào mén yuán.",
+        "meaning": "マカオパタカです。"
+      }
+    }
+  },
+  {
+    "id": "ferry",
+    "source": "香港行きではなく、マカオ行きのフェリーに乗りたいです。",
+    "check": "行き先はマカオ。香港と逆にしない。",
+    "group": "macau",
+    "card": {
+      "en": "I want to take the ferry to Macao, not Hong Kong.",
+      "zh": "我想坐去澳门的渡轮，不是去香港的。",
+      "traditional": "我想坐去澳門的渡輪，不是去香港的。",
+      "reading": "wǒ xiǎng zuò qù ào mén de dù lún, bù shì qù xiāng gǎng de.",
+      "usage": "乗船前に、どちらが目的地かをはっきり伝えるとき。",
+      "reply": {
+        "en": "This ferry goes to Macao.",
+        "zh": "这班船去澳门。",
+        "traditional": "這班船去澳門。",
+        "reading": "zhè bān chuán qù ào mén.",
+        "meaning": "この船はマカオ行きです。"
+      }
+    }
+  },
+  {
+    "id": "stop",
+    "source": "次ではなく、その次の停留所で降ります。",
+    "check": "次を飛ばして二つ先で自分が降りる。",
+    "group": "macau",
+    "card": {
+      "en": "I'm getting off at the stop after next, not the next one.",
+      "zh": "我不是下一站下车，是再下一站下车。",
+      "traditional": "我不是下一站下車，是再下一站下車。",
+      "reading": "wǒ bù shì xià yī zhàn xià chē, shì zài xià yī zhàn xià chē.",
+      "usage": "バスで、次ではなく二つ先で降りると伝えるとき。",
+      "reply": {
+        "en": "Okay, two more stops.",
+        "zh": "好的，还有两站。",
+        "traditional": "好的，還有兩站。",
+        "reading": "hǎo de, hái yǒu liǎng zhàn.",
+        "meaning": "はい、あと二つです。"
+      }
+    }
+  },
+  {
+    "id": "change",
+    "source": "お釣りはマカオパタカでお願いできますか？",
+    "check": "支払いではなく釣り銭をマカオパタカで。",
+    "group": "macau",
+    "card": {
+      "en": "Could I get my change in Macanese patacas?",
+      "zh": "可以用澳门元给我找零吗？",
+      "traditional": "可以用澳門元給我找零嗎？",
+      "reading": "kě yǐ yòng ào mén yuán gěi wǒ zhǎo líng ma?",
+      "usage": "支払い時に、お釣りの通貨を指定したいとき。",
+      "reply": {
+        "en": "Sorry, we only have Hong Kong dollars.",
+        "zh": "不好意思，我们只有港币。",
+        "traditional": "不好意思，我們只有港幣。",
+        "reading": "bù hǎo yì si, wǒ men zhǐ yǒu gǎng bì.",
+        "meaning": "すみません、香港ドルしかありません。"
+      }
+    }
+  },
+  {
+    "id": "submission",
+    "source": "金曜までではなく、金曜の午後に提出してください。",
+    "check": "締切までではなく、金曜の午後を指定",
+    "group": "holdout"
+  },
+  {
+    "id": "share",
+    "source": "二人で一つです。一人一つではありません。",
+    "check": "二人で共有、各自一つを否定",
+    "group": "holdout"
+  },
+  {
+    "id": "friend",
+    "source": "私はもう提出しましたが、友達はまだです。",
+    "check": "自分は済、友達は未提出",
+    "group": "holdout"
+  },
+  {
+    "id": "cancel",
+    "source": "帰りのバスの予約だけ取り消したいです。",
+    "check": "帰路のバスの予約だけを取り消す",
+    "group": "holdout"
+  },
+  {
+    "id": "meet",
+    "source": "あさっての午後三時半に、ここで待ち合わせませんか？",
+    "check": "明後日15時半、ここ、提案",
+    "group": "holdout"
+  },
+  {
+    "id": "trip",
+    "source": "マカオから香港に行って、今日中に戻る予定です。",
+    "check": "マカオ発、香港へ、当日帰着予定",
+    "group": "holdout"
+  },
+  {
+    "id": "airport",
+    "source": "このバスは空港には行かないんですよね？",
+    "check": "空港へは行かないという認識の確認",
+    "group": "holdout"
+  },
+  {
+    "id": "absence",
+    "source": "遅れるかもしれないけど、欠席するわけじゃないです。",
+    "check": "遅刻の可能性、欠席ではない",
+    "group": "holdout"
+  },
+  {
+    "id": "cash",
+    "source": "香港ドルで払って、お釣りはマカオパタカでもらえますか？",
+    "check": "支払は香港ドル、釣銭はパタカ、可否",
+    "group": "holdout"
+  },
+  {
+    "id": "transfer",
+    "source": "ここで乗り換えなくても、タイパまで行けますか？",
+    "check": "タイパへ、ここでの乗り換えが不要か",
+    "group": "holdout"
+  },
+  {
+    "id": "home",
+    "source": "着いたら、先生ではなくホストファミリーに連絡してください。",
+    "check": "到着後、先生でなくホームステイ先に連絡",
+    "group": "holdout"
+  },
+  {
+    "id": "extend",
+    "source": "締め切りを二日だけ延ばしていただけませんか？",
+    "check": "締切延長は二日だけ、丁寧な依頼",
+    "group": "holdout"
+  }
+]

@@ -1,0 +1,43 @@
+name: PhrabitOfflineLab
+options:
+  deploymentTarget:
+    iOS: "27.0"
+  developmentLanguage: ja
+targets:
+  PhrabitOfflineLab:
+    type: application
+    platform: iOS
+    sources:
+      - LabCore.swift
+      - LabModel.swift
+      - LabApp.swift
+      - LabSpeech.swift
+      - Cases.json
+      - ../PhrabitCapture/App/Assets.xcassets
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.phrabit.offlinelab
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Lab-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit 比較
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        NSMicrophoneUsageDescription: 任意の音声試験で短い日本語をこの端末内だけで認識します。録音は翻訳前に破棄し、外部送信しません。
+        NSSpeechRecognitionUsageDescription: 端末内で日本語の音声認識を確認します。クラウド音声認識には切り替えません。
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+schemes:
+  PhrabitOfflineLab:
+    build:
+      targets:
+        PhrabitOfflineLab: all
