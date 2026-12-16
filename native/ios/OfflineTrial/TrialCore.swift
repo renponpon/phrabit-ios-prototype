@@ -62,9 +62,11 @@ struct TrialAnswer {
     let language: String
     let original: String
     let decision: LabDecision
+    let rawReading: String?
     private(set) var selected: Int?
 
     var requiresChoice: Bool { decision.topic != nil || decision.prompt != nil || !decision.options.isEmpty }
+    var originalAllowed: Bool { decision.topic != "transport" && decision.topic != "route" }
     var confirmed: Bool { !requiresChoice || selected != nil }
     var text: String {
         if let selected, selected > 0 { return decision.options[selected - 1].text }
@@ -77,15 +79,16 @@ struct TrialAnswer {
         return decision.reading?.text
     }
 
-    init(source: String, language: String, original: String, decision: LabDecision) {
+    init(source: String, language: String, original: String, decision: LabDecision, rawReading: String? = nil) {
         self.source = source
         self.language = language
         self.original = original
         self.decision = decision
+        self.rawReading = rawReading
     }
 
     mutating func choose(_ index: Int) {
-        guard requiresChoice && (0...decision.options.count).contains(index) else { return }
+        guard requiresChoice && (0...decision.options.count).contains(index), index != 0 || originalAllowed else { return }
         selected = index
     }
 }
@@ -130,7 +133,8 @@ final class TrialRules {
               ["en", "zh", "traditional"].contains(language) else { throw TrialIssue.response }
         let reading = language == "en" ? "" : LabReading.mandarin(value) ?? ""
         let decision: LabDecision = try invoke(meaning, "review", [source, language, value, reading])
-        return TrialAnswer(source: source, language: language, original: value, decision: decision)
+        return TrialAnswer(source: source, language: language, original: value, decision: decision,
+                           rawReading: reading.isEmpty ? nil : reading)
     }
 
     func phrase(_ answer: TrialAnswer) throws -> TrialPhrase {

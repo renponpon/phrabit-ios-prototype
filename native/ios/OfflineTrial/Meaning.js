@@ -7,7 +7,11 @@
     还: "還", 们: "們", 说: "說", 话: "話", 决: "決", 没: "沒", 组: "組", 图: "圖", 盘: "盤",
     伞: "傘", 点: "點", 后: "後", 别: "別", 暂: "暫", 缓: "緩", 无: "無",
     划: "劃", 预: "預", 诉: "訴", 里: "裡", 严: "嚴", 应: "應", 来: "來", 让: "讓", 绝: "絕",
-    吗: "嗎", 气: "氣", 尽: "盡", 随: "隨", 谈: "談", 现: "現", 许: "許", 办: "辦"
+    吗: "嗎", 气: "氣", 尽: "盡", 随: "隨", 谈: "談", 现: "現", 许: "許", 办: "辦",
+    妈: "媽", 学: "學", 机: "機", 场: "場", 医: "醫", 园: "園", 书: "書", 馆: "館", 门: "門",
+    亲: "親", 从: "從", 带: "帶", 载: "載", 师: "師", 楼: "樓", 单: "單", 开: "開",
+    达: "達", 离: "離", 发: "發", 进: "進", 电: "電", 东: "東", 台: "臺",
+    动: "動", 艺: "藝", 码: "碼", 头: "頭", 儿: "兒"
   };
   const simplified = Object.fromEntries(Object.entries(traditional).map(([plain, variant]) => [variant, plain]));
   const clear = { topic: null, prompt: null, options: [] };
@@ -351,13 +355,242 @@
         ? /\b(?:cannot|can't|could not|couldn't|unable to|not able to|won't be able to) (?:go|come|make it|join|attend|participate|be there)\b/u
         : /(?:不能|无法|没法|没能|不可以|没办法)(?:再|够)?(?:去|来|参加|出席)|[去来]不了/u;
       const preserved = motion ? unableToGo : inability.test(ending) ? cannot : willNot;
+      const declinedPickup = notGoing.test(ending) && /迎えに(?:は)?(?:行|来)/u.test(ending) &&
+        (english ? /\b(?:won't|will not|not going to) (?:pick|collect|fetch)\b/u :
+          /不(?:会|打算)?(?:来|去)?接/u).test(text);
       const inverted = english ? /\b(?:cannot|can't|not) (?:not|avoid) (?:go|come|attend|join)/u : /不是不能|不能不|不得不|并非不能/u;
-      if (!preserved.test(text) || inverted.test(text)) return ask("negation", "「しない」「できない」の対象と、否定の向きを確認してください。");
+      if ((!declinedPickup && !preserved.test(text)) || inverted.test(text)) return ask("negation", "「しない」「できない」の対象と、否定の向きを確認してください。");
       return clear;
     }
     if (/^(?:私[はが])?(?:(?:明後日|あさって|明日|今日)[はも]?)?(?:行け|行き|来|来られ|参加でき|参加し)ます$/u.test(phrase) &&
         (cannot.test(text) || willNot.test(text))) return ask("negation", "「できる」が「できない」に変わっていないか確認してください。");
     return previous.topic === "date" ? clear : previous;
+  }
+
+  const relatives = {
+    母: ["mother", "妈妈", "mā ma", /\b(?:mom|mum|mother)\b/u, /妈|母亲/u],
+    父: ["father", "爸爸", "bà ba", /\b(?:dad|father)\b/u, /爸|父亲/u],
+    姉: ["older sister", "姐姐", "jiě jie", /\b(?:older|elder|big) sister\b/u, /姐|姊/u],
+    妹: ["younger sister", "妹妹", "mèi mei", /\b(?:younger|little) sister\b/u, /妹/u],
+    兄: ["older brother", "哥哥", "gē ge", /\b(?:older|elder|big) brother\b/u, /哥/u],
+    弟: ["younger brother", "弟弟", "dì di", /\b(?:younger|little) brother\b/u, /弟/u],
+    私: ["", "我", "wǒ", /\b(?:i|me)\b/u, /我(?!的\p{Script=Han}|们|妈|爸|哥|姐|姊|弟|妹|朋友|同学|儿子|女儿)/u],
+    君: ["", "你", "nǐ", /\byou\b/u, /[你您](?!的\p{Script=Han}|们|妈|爸|哥|姐|姊|弟|妹)/u],
+    息子: ["son", "儿子", "ér zi", /\bson\b/u, /儿子/u],
+    娘: ["daughter", "女儿", "nǚ ér", /\bdaughter\b/u, /女儿/u],
+    子供: ["child", "孩子", "hái zi", /\b(?:child|kid)\b/u, /孩子|小孩/u],
+    友達: ["friend", "朋友", "péng you", /\bfriend\b/u, /朋友/u],
+    先生: ["teacher", "老师", "lǎo shī", /\bteacher\b/u, /老师/u]
+  };
+  const places = {
+    学校: ["school", "学校", "xué xiào", /\bschool\b/u, /学校|校门|校内|放学/u],
+    駅: ["the station", "车站", "chē zhàn", /\bstation\b/u, /站/u],
+    空港: ["the airport", "机场", "jī chǎng", /\bairport\b/u, /机场|航站楼/u],
+    病院: ["the hospital", "医院", "yī yuàn", /\bhospital\b/u, /医院/u],
+    ホテル: ["the hotel", "酒店", "jiǔ diàn", /\bhotel\b/u, /酒店|饭店|旅馆/u],
+    公園: ["the park", "公园", "gōng yuán", /\bpark\b/u, /公园/u],
+    図書館: ["the library", "图书馆", "tú shū guǎn", /\blibrary\b/u, /图书馆/u],
+    会社: ["the office", "公司", "gōng sī", /\b(?:office|work|company)\b/u, /公司|办公室|单位/u],
+    寮: ["the dorm", "宿舍", "sù shè", /\bdorm(?:itory)?\b/u, /宿舍/u],
+    家: ["home", "家", "jiā", /\b(?:home|house)\b/u, /家/u],
+    職場: ["work", "公司", "gōng sī", /\b(?:workplace|office|work)\b/u, /公司|单位|上班/u],
+    美術館: ["the art museum", "美术馆", "měi shù guǎn", /\b(?:art museum|gallery)\b/u, /美[术術]馆|艺术馆/u],
+    博物館: ["the museum", "博物馆", "bó wù guǎn", /\bmuseum\b/u, /博物馆/u],
+    動物園: ["the zoo", "动物园", "dòng wù yuán", /\bzoo\b/u, /动物园/u],
+    フェリー乗り場: ["the ferry terminal", "码头", "mǎ tou", /\bferry (?:terminal|pier|port)\b/u, /码头/u]
+  };
+
+  function pickupChoice(phrase, offer) {
+    const slots = /^([母父姉妹兄弟私])[がは]([母父姉妹兄弟私])を(学校|駅|空港|病院|ホテル|公園|図書館)(?:まで|へ|に)迎えに[行い](?:きました|った)$/u.exec(phrase);
+    if (!slots || slots[1] === slots[2]) return undefined;
+    const [, who, whom, where] = slots;
+    const actor = relatives[who];
+    const passenger = relatives[whom];
+    const place = places[where];
+    return offer(who + "が" + where + "に行って" + whom + "を迎える（過去）",
+      (who === "私" ? "I" : "My " + actor[0]) + " went to " + place[0] + " to pick " +
+        (whom === "私" ? "me up" : "up my " + passenger[0]) + ".",
+      actor[1] + "去" + place[1] + "接" + passenger[1] + "了。",
+      actor[2] + " qù " + place[2] + " jiē " + passenger[2] + " le.");
+  }
+
+  function journey(phrase, text, english) {
+    if (!/飛行機|列車|電車|新幹線|バス|船|便は|駅|空港|出発|出港|到着|入港|空路|フェリー|タクシー|降ろし|乗せて/u.test(phrase) ||
+        /ではなく|じゃなく|ない|ません/u.test(phrase) ||
+        (english ? /\b(?:not|never)\b|n't\b/u :
+          /(?:不|没|别|勿)(?:有|会|能|要|法)?(?:离|出|起|开|发|到|抵|进|靠|降|[上下]车)/u).test(text)) return null;
+    const departure = /出発|出港|出航|離陸|発車|を出(?:ます|る|まし|た|て|発)/u.test(phrase);
+    const arrival = /到着|着陸|入港|着く|に着(?:き|い|け)/u.test(phrase);
+    const leave = english ? /\b(?:leav(?:e|es|ing)|left (?!turn)|depart\w*|take(?:s)? off|took off|sail(?:s|ed)? (?:from|out))\b/u
+      : /离开|出发|起飞|出港|启航|开出|发车|驶离/u;
+    const arrive = english ? /\b(?:arriv\w*|reach(?:es|ed|ing)?|land(?:s|ed|ing)?|get(?:s|ting)? (?:to|in))\b/u
+      : /到达|抵达|进港|入港|靠岸|降落|进站|到站|(?:已经|几点)到/u;
+    if (departure !== arrival && leave.test(text) !== arrive.test(text) && departure !== leave.test(text)) {
+      return ask("opposite", "出発する場所・時刻と、到着する場所・時刻が逆になっていないか確認してください。");
+    }
+    const board = /(?:人|客|生|私|員)を(?:乗せ|乗車させ)|乗せて(?:くれ|もらえ|いただけ|ください)/u.test(phrase);
+    const alight = /(?:人|客|生|私|員)を(?:降ろ|下ろ|降車させ)|降ろして(?:くれ|もらえ|いただけ|ください)/u.test(phrase);
+    const getOn = english ? /\b(?:pick\w* .{0,22}\bup|board\w*|get on)\b/u : /上车|上船|登机|接(?:人|客|乘客)/u;
+    const getOff = english ? /\b(?:drop\w* .{0,22}\boff|get off|disembark\w*|let .{1,22} off)\b/u : /下车|下船|下机|落客/u;
+    if (board !== alight && getOn.test(text) !== getOff.test(text) && board !== getOn.test(text)) {
+      return ask("transport", "人を乗せるのか、降ろすのかが逆の可能性があります。");
+    }
+    return null;
+  }
+
+  function speakerRole(phrase, text, english) {
+    const speaker = /私[はが]|私から/u.test(phrase);
+    const recipient = /私(?:だけ)?[にをへ]|私のために/u.test(phrase) ||
+      (!speaker && /(?:に|から).{0,20}(?:教わ|(?:教えて|手伝って|見せて|おごって|奢って)もら)/u.test(phrase));
+    const owner = /私[はが](?:友達|友人|同級生|同僚|先生|お?隣さん|隣人|[父母兄弟姉妹])の[^はがをに]{1,8}を/u;
+    const transferred = english
+      ? /\b(?:friend|neighbou?r|classmate|colleague|teacher|mom|mum|dad|mother|father|brother|sister) (?:\w+ ){1,3}my \w+/u
+      : /(?:朋友|同学|同事|老师|邻居|妈妈|爸爸|哥哥|弟弟|姐姐|妹妹)[^的我，。]{1,6}我的/u;
+    if (owner.test(phrase) && !/もら|られ|くれ|頼ん|代わり|ではなく|じゃなく/u.test(phrase) &&
+        !(english ? /\b(?:i|me)\b|'s\b/u : /我[把给]|替我/u).test(text) && transferred.test(text)) {
+      return ask("role", "誰のものに、誰が何をしたかが入れ替わっていないか確認してください。");
+    }
+    if (/から.{0,12}借り/u.test(phrase) && !/(?:私|僕|俺)から/u.test(phrase) &&
+        (english ? /\bi (?:lent|loaned) /u : /我(?:把.{1,10})?借给/u).test(text)) {
+      return ask("role", "貸した人と借りた人が入れ替わっていないか確認してください。");
+    }
+    if (speaker === recipient || /じゃなく|ではなく|させ|してもら|たのむ|頼ん|と言|た後|くれたら|私たち|とき|時に|たら|ので/u.test(phrase) ||
+        (english ? /\b(?:been|am|was|were|is|are) (?:being )?(?:called|taught|invited|shown|treated|given)\b/u :
+          /被|让我|叫我|请我帮/u).test(text)) return null;
+    const frames = [
+      [/教え|教わ/u, /\b(?:teach|taught|teaching)\b/u, /教(?!室|师|育|授|学)|告诉/u],
+      [/おご|奢|招待|誘[うっい]/u, /\b(?:treat\w*|invit\w*|ask\w* out)\b/u, /邀请|请(?=我|你|您|他|她|朋友|同学|大家)/u],
+      [/電話|連絡/u, /\b(?:call(?:ing|ed)?|phon(?:e|ed|ing)|contact(?:ed|ing)?|(?:gave|give|giving)(?= .{1,32} a call))\b/u, /打(?:的|了|过|个)?电话|致电|联系/u],
+      [/見せ/u, /\b(?:show|showing|showed)\b/u, /给.{1,8}看|展示/u],
+      [/助け|手伝/u, /\b(?:help|helping|helped)\b/u, /帮(?:助)?/u]
+    ];
+    const actions = frames.filter(([source]) => source.test(phrase));
+    if (actions.length !== 1) return null;
+    const action = (english ? actions[0][1] : actions[0][2]).exec(text);
+    if (!action) return null;
+    const before = text.slice(0, action.index);
+    const after = text.slice(action.index);
+    const first = english ? /\bi(?:'ll|'m|'ve| will| did| can| could| would| am| have| was)? $/u.test(before)
+      : /(?:^|[^给向对叫请让])我(?:来|要|想|会|将|可以|曾经|已经|刚才|刚刚|先|也|还|给[^，。]{1,6}|向[^，。]{1,6})?$/u.test(before);
+    const second = english ? /\b(?:to )?me\b/u.test(after) : /(?:给|向)我$/u.test(before) ||
+      /^(?:教|告诉|请|邀请|打(?:了|个)?电话|致电|联系|帮|帮助|给|展示)(?:了|过|给|了给)?我(?!们|的\p{Script=Han}|妈|爸|哥|姐|姊|弟|妹|朋友|同学)/u.test(after);
+    if (first !== second && first !== speaker) {
+      return ask("role", "自分がする側か、してもらう側か、相手と入れ替わっていないか確認してください。");
+    }
+    return null;
+  }
+
+  const routeNames = new RegExp("(" + Object.keys(places).join("|") + ")(?:まで|に|へ|で|から)", "u");
+  const journeyPair = new RegExp("(" + Object.keys(places).join("|") + ")から(" +
+    Object.keys(places).join("|") + ")(?:へ|まで|に)", "u");
+
+  function reversedRoute(phrase, text, english) {
+    const column = english ? 3 : 4;
+    const route = journeyPair.exec(phrase);
+    let origin, goal;
+    if (route) {
+      if (route[1] === route[2]) return false;
+      origin = places[route[1]][column];
+      goal = places[route[2]][column];
+    } else {
+      if (english) return false;
+      const names = /(\p{Script=Han}{2,6})から(\p{Script=Han}{2,6})(?:へ|まで|に)/u.exec(phrase);
+      if (!names || names[1] === names[2]) return false;
+      const sharedName = name => name.replace(/\p{Script=Han}/gu, letter => simplified[letter] || letter);
+      const first = sharedName(names[1]);
+      const second = sharedName(names[2]);
+      origin = { test: value => value.includes(first) };
+      goal = { test: value => value.includes(second) };
+    }
+    const from = english ? /\bfrom\s+(.{1,46}?)(?= (?:to|back|over|for|and|towards?) |[.,!?]|$)/u
+      : /(?:从|由|自)([^到去往至回，。]{1,12})/u;
+    const toward = english ? /\b(?:to|towards?)\s+(.{1,46}?)(?= from |[.,!?]|$)/u
+      : /(?:到|往|去|至|回)([^从，。]{1,12})/u;
+    const start = from.exec(text)?.[1] || "";
+    const end = toward.exec(text)?.[1] || "";
+    return goal.test(start) && origin.test(end) && !origin.test(start) && !goal.test(end);
+  }
+
+  function reversedRide(phrase, text, english, verb) {
+    if (!verb) return false;
+    const names = phrase.replace(/子ども/gu, "子供").replace(/お([父母兄姉])(?:さん|ちゃん)/gu, "$1")
+      .replace(/(?:僕|ぼく|俺|わたし)/gu, "私").replace(/あなた|きみ/gu, "君").replace(/友だち|友人/gu, "友達");
+    const people = [...names.matchAll(/(友達|子供|息子|先生|[父母兄弟姉妹私君娘])(は|が|に|を|から|です|だ|$)/gu)];
+    const actor = people.find(person => /^(?:は|が|です|だ|$)$/u.test(person[2]))?.[1];
+    const rider = people.find(person => person[2] === "を")?.[1];
+    const assisted = /てもら(?:う|い|え|っ)/u.test(names);
+    const driver = assisted ? people.find(person => /^(?:に|から)$/u.test(person[2]))?.[1] : actor;
+    const passenger = rider || (assisted ? actor || "私" : undefined);
+    if (!driver || !passenger || driver === passenger) return false;
+    const pattern = (who, other) => {
+      if (!english) return relatives[who][4];
+      if (/[兄弟]/u.test(who) && !/[兄弟]/u.test(other)) return /\bbrother\b/u;
+      if (/[姉妹]/u.test(who) && !/[姉妹]/u.test(other)) return /\bsister\b/u;
+      return relatives[who][3];
+    };
+    const passive = (english ? /\b(?:was|were|is|are|am|been|being|be|got) (?:just |already )?(?:picked|taken|driven|dropped|collected|brought|sent|met)\b.{0,60}\bby /u : /被/u).test(text);
+    const fronted = english ? -1 : text.slice(0, verb.index).search(/把|被/u);
+    const split = fronted === -1 ? verb.index : fronted;
+    const before = text.slice(0, split);
+    const after = text.slice(split);
+    const left = passive ? after : before;
+    const right = passive ? before : after;
+    const subject = pattern(driver, passenger);
+    const object = pattern(passenger, driver);
+    return object.test(left) && subject.test(right) && !subject.test(left) && !object.test(right);
+  }
+
+  function travel(phrase, text, english, offer) {
+    if (!/迎え|送[るりっら]|届[けく]|連れて|から/u.test(phrase)) return null;
+    if (/ではなく|じゃなく|ないで|ません(?!か)|見送|出迎|送り迎え|送迎|迎え.{0,24}送|送.{0,24}迎え/u.test(phrase) ||
+        (english ? /\b(?:not|never|instead of)\b|n't\b/u : /不|没|别|勿/u).test(text)) return null;
+    const column = english ? 3 : 4;
+    if (phrase.includes("から") && reversedRoute(phrase, text, english)) {
+      return ask("route", "出発地と到着地が逆の可能性があります。場所を分けて言い換えてください。");
+    }
+    const pickup = /迎えに(?:行|い[くきっ]|来|き[てま]|くる|向か)/u.test(phrase);
+    const drop = /(?:まで|に|へ)(?:.{1,8}を)?(?:車で|タクシーで)?(?:送[るりっら]|連れて(?:行|い)|届[けく])/u.test(phrase) &&
+      !/メール|手紙|荷物|資料|写真|メッセージ|データ|郵便|書類/u.test(phrase);
+    if (pickup === drop) return null;
+    const trip = english ? /\b(?:pick(?:s|ed|ing)? .{0,45}?\bup|collect(?:s|ed|ing)?|fetch|fetched|fetching|fetches|meet|met|to get (?=me|you|him|her|them|my|our|the))\b/u
+      : /接(?!受|听|到通知|下来|待|送)|迎接/u;
+    const delivery = english ? /\b(?:drop(?:s|ped|ping)? .{0,40}?\b(?:off|at)|tak(?:e|es|ing)|took|dr(?:ove|ives?|iving)|send|sent|bring|brought|escort(?:ed)?|(?:gave|giv\w*) (?=.{1,28} a (?:ride|lift)))\b/u
+      : /送|带|载/u;
+    const picked = trip.exec(text);
+    const delivered = delivery.exec(text);
+    if (!picked && !delivered) return null;
+    const conflict = prompt => ask("transport", prompt, pickup ? pickupChoice(phrase, offer) : undefined);
+    if (reversedRide(phrase, text, english, pickup ? picked : delivered)) {
+      return conflict("誰が誰を送迎するかが逆の可能性があります。原文の主語と相手を確認してください。");
+    }
+    const route = journeyPair.test(phrase);
+    const location = routeNames.exec(phrase);
+    const to = english ? /\b(?:to|towards?)\s+([^.,?!]{1,42})/u : /(?:到|往|去|至|回)([^从，。]{1,10})/u;
+    const place = location && places[location[1]][column];
+    const afterPickup = picked ? text.slice(picked.index + picked[0].length) : "";
+    const destination = to.exec(afterPickup)?.[1] || "";
+    const toSchool = !english && location?.[1] === "学校" && /^[^，。]{0,10}上学/u.test(afterPickup);
+    const towards = !!(picked && place && (place.test(destination) || toSchool) && !place.test(text.slice(0, picked.index)) &&
+      !(english ? /\b(?:at|from)\b/u : /从|在/u).test(afterPickup));
+    const request = /(?:迎えに|送って|連れて).{0,10}(?:ください|下さい|くれる|もらえ|いただけ|くれます)/u;
+    if (request.test(phrase) && !/私[はが]|もらって|てほしい/u.test(phrase) &&
+        (english ? /^(?:i(?:'ll| can| will| could)|(?:can|shall|may|should) i)\b.{0,30}\b(?:pick(?: up)?|drop|drive|take|bring|collect|meet) you\b/u :
+          /^我(?:会|来|可以|能|去|要)?.{0,12}(?:接|送|带)[你您]/u).test(text)) {
+      return conflict("自分が送迎するのか、相手にお願いするのかが逆の可能性があります。");
+    }
+    const lacksOrigin = !(english ? /\b(?:at|from|outside)\b/u : /从|在/u).test(text);
+    const deliveryOnly = !picked && delivered && (lacksOrigin || /drop|送/u.test(delivered[0])) &&
+      !(english && /\b(?:take|took) (?:the |a )?(?:bus|train|taxi|subway|car|metro)\b/u.test(text));
+    if (pickup && !route && (towards || deliveryOnly)) {
+      return conflict("迎えに行く場所が、送り先のように訳されています。どこで合流するのか確認してください。");
+    }
+    if (drop && picked && !delivered && !towards) {
+      return conflict("送る先が、迎えに行く場所のように訳されています。移動の向きを言い換えてください。");
+    }
+    if (place && !route && !place.test(text) && Object.values(places).some(entry => entry[column].test(text))) {
+      return ask("meeting", "送迎の場所が変わっていないか確認してください。", pickup ? pickupChoice(phrase, offer) : undefined);
+    }
+    return null;
   }
 
   function meaning(source, language, target, previous) {
@@ -385,10 +618,53 @@
       return invitation(phrase, text, english, offer);
     }
     if (previous.topic === "stop" && !stop) return clear;
-    return polarity(phrase, text, english, previous);
+    return journey(phrase, text, english) || travel(phrase, text, english, offer) ||
+      speakerRole(phrase, text, english) || polarity(phrase, text, english, previous);
   }
 
-  function pronunciation(han, before, after) {
+  const neutralNouns = {
+    箱子: "xiāng", 孩子: "hái", 袋子: "dài", 盒子: "hé", 瓶子: "píng", 杯子: "bēi",
+    桌子: "zhuō", 椅子: "yǐ", 筷子: "kuài", 勺子: "sháo", 盘子: "pán", 盤子: "pán",
+    饺子: "jiǎo", 餃子: "jiǎo", 包子: "bāo", 鞋子: "xié", 帽子: "mào", 裙子: "qún",
+    裤子: "kù", 褲子: "kù", 袜子: "wà", 襪子: "wà", 房子: "fáng", 被子: "bèi",
+    车子: "chē", 車子: "chē", 儿子: "ér", 兒子: "ér", 本子: "běn", 样子: "yàng", 樣子: "yàng",
+    镜子: "jìng", 鏡子: "jìng", 肚子: "dù", 鼻子: "bí", 橘子: "jú", 日子: "rì"
+  };
+  const neutralKin = {
+    妈妈: ["mā", "ma"], 媽媽: ["mā", "ma"], 爸爸: ["bà", "ba"], 弟弟: ["dì", "di"],
+    哥哥: ["gē", "ge"], 姐姐: ["jiě", "jie"], 妹妹: ["mèi", "mei"], 叔叔: ["shū", "shu"],
+    爷爷: ["yé", "ye"], 爺爺: ["yé", "ye"], 奶奶: ["nǎi", "nai"], 姑姑: ["gū", "gu"], 舅舅: ["jiù", "jiu"]
+  };
+  const pedestrianWays = [
+    [/^[桥橋]/u, ["qiáo"]], [/^天[桥橋]/u, ["tiān", "qiáo"]], [/^[陆陸][桥橋]/u, ["lù", "qiáo"]],
+    [/^道(?!歉)/u, ["dào"]], [/^[横橫]道/u, ["héng", "dào"]], [/^通道/u, ["tōng", "dào"]],
+    [/^步道/u, ["bù", "dào"]], [/^隧道/u, ["suì", "dào"]], [/^地道/u, ["dì", "dào"]],
+    [/^地下道/u, ["dì", "xià", "dào"]], [/^地下通道/u, ["dì", "xià", "tōng", "dào"]]
+  ];
+
+  function pronunciation(han, before, after, matchesFromPrevious) {
+    if (han === "子" && !/^(?:[女供孙孫弟宫宮弹彈]|公司)/u.test(after)) {
+      const stem = neutralNouns[before.slice(-1) + han];
+      if (stem && matchesFromPrevious(stem, "zǐ")) return "zi";
+      if ((/[电電]$/u.test(before) && matchesFromPrevious("diàn", "zi")) ||
+          (before.endsWith("原") && matchesFromPrevious("yuán", "zi")) ||
+          (/[种種]$/u.test(before) && matchesFromPrevious("zhǒng", "zi"))) return "zǐ";
+    }
+    if (before.endsWith(han) && !before.endsWith(han + han) && !after.startsWith(han)) {
+      const kin = neutralKin[han + han];
+      const milk = han === "奶" && (/[牛羊酸鲜鮮豆]奶$/u.test(before) || /^[茶粉酪油糖瓶牛昔]/u.test(after));
+      if (kin && !milk && matchesFromPrevious(kin[0], kin[0])) return kin[1];
+    }
+    if (han === "行" && before.endsWith("人")) {
+      for (const [pattern, ending] of pedestrianWays) {
+        if (pattern.test(after) && (matchesFromPrevious("rén", "xíng", ...ending) ||
+            matchesFromPrevious("rén", "háng", ...ending))) return "xíng";
+      }
+    }
+    if (han === "行" && before.endsWith("改") && /^(?:$|了|做|去|当|當|从事|從事)/u.test(after) &&
+        (matchesFromPrevious("gǎi", "háng") || matchesFromPrevious("gǎi", "xíng"))) return "háng";
+    if (/[车車]/u.test(han) && /(?:修|洗|租|停|换|換|叫|等|搭|骑|騎|乘|坐)$/u.test(before) &&
+        !/^(?:手|马|馬|炮|砲|卒|象|士|将|將)/u.test(after)) return "chē";
     if (han === "了") {
       if (/^(?:解|不起|结|結|断|斷)/u.test(after) || /(?:不|受|吃|做|走|等|跑|忍|买|買|喝|承受|承擔|承担)得$/u.test(before) ||
           /(?:去|来|來|吃|喝|做|走|等|用|受|忍|忘|到|办|辦|回|看|听|聽|说|說|买|買|坐|开|開|住|睡|改|动|動|写|寫|帮|幫|免|少|大|得)不$/u.test(before)) return "liǎo";
@@ -405,31 +681,47 @@
         /^(?:$|字|的|是|有|[签簽填写寫印改空]|[内內]|[开開]始|代[码碼]|[数數]据)/u.test(after)) return "háng";
     if (/[处處]/u.test(han) && /(?:寄存|寄物|存包|入口|出[发發]|[报報]到|[询詢][问問]|[兑兌][换換]|[领領]取)$/u.test(before) &&
         !/^(?:理|置|[罚罰]|分)/u.test(after)) return "chù";
-    if (han === "只" && /^在/u.test(after) && !/[一二三四五六七八九十两兩这這那哪几幾每多]$/u.test(before)) return "zhǐ";
+    if (han === "只" && /^(?:在|准|允[许許]|[许許]|限|需|收[现現]金)/u.test(after) &&
+        !/[0-9一二三四五六七八九十两兩这這那哪几幾每多]$/u.test(before)) return "zhǐ";
   }
 
   function pinyin(source, language, target, raw, original) {
     if (!original || (!original.text && !original.uncertain.length)) return original;
     const resolved = new Map();
     let position = 0;
-    const masked = target.normalize("NFC").replace(/\p{Script=Han}+/gu, clause => {
+    let tokens;
+    function tokenAt(index) {
+      if (!tokens) {
+        const latin = raw.normalize("NFC").toLowerCase();
+        tokens = Array.from(latin.matchAll(/(\p{Letter}+)(\P{Letter}*)/gu), ([, sound, gap]) => ({ sound, gap }));
+      }
+      return tokens[index];
+    }
+    function matchesFromPrevious(...sounds) {
+      return sounds.every((sound, offset) => {
+        const token = tokenAt(position - 1 + offset);
+        return token && token.sound === sound && (offset === sounds.length - 1 || !/[^\s'’-]/u.test(token.gap));
+      });
+    }
+    const normalized = target.normalize("NFC");
+    const masked = normalized.replace(/\p{Script=Han}+/gu, clause => {
       const letters = Array.from(clause);
       return letters.map((han, index) => {
-        const sound = pronunciation(han, letters.slice(Math.max(0, index - 8), index).join(""), letters.slice(index + 1, index + 7).join(""));
+        const sound = pronunciation(han, letters.slice(Math.max(0, index - 8), index).join(""),
+          letters.slice(index + 1, index + 7).join(""), matchesFromPrevious);
         if (sound) resolved.set(position, sound);
         position++;
         return sound && original.uncertain.includes(han) ? "某" : han;
       }).join("");
     });
-    if (!resolved.size) return original;
+    if (!resolved.size || (!original.text && masked === normalized)) return original;
     const aligned = original.text ? original : JSON.parse(base.review(source, language, masked, raw)).reading;
     if (!aligned.text) return original;
-    const tokens = raw.normalize("NFC").toLowerCase().match(/\p{Letter}+/gu);
     let changes = 0;
     let cursor = 0;
     const text = aligned.text.replace(/\p{Letter}+/gu, token => {
       const syllable = resolved.get(cursor) || token;
-      if (tokens[cursor++] !== syllable) changes++;
+      if (tokenAt(cursor++).sound !== syllable) changes++;
       return syllable;
     });
     return { text, changes, uncertain: [] };
@@ -500,7 +792,19 @@
       /早上|上午|清晨/u, /下午|晚上|夜里|夜裡/u],
     ["今月と来月", /今月/u, /来月/u, /\bthis month\b/u, /\bnext month\b/u, /本月|[这這][个個]月/u, /下[个個]?月/u],
     ["今週と来週", /今週/u, /来週/u, /\bthis (?:week|weekend)\b/u, /\bnext (?:week|weekend)\b/u, /本[周週]|[这這][周週]/u, /下[周週]/u],
+    ["兄と弟", /(?:^|[のはとがを])兄(?:さん|ちゃん)?(?:の|に|が|は|と|を|です|から|へ)/u, /(?:^|[のはとがを])弟(?:の|に|が|は|と|を|です|から|へ)/u,
+      /\b(?:older|elder|big) brother\b/u, /\b(?:younger|little) brother\b/u, /哥哥|我哥/u, /弟弟|我弟/u],
+    ["姉と妹", /(?:^|[のはとがを])姉(?:さん|ちゃん)?(?:の|に|が|は|と|を|です|から|へ)/u, /(?:^|[のはとがを])妹(?:の|に|が|は|と|を|です|から|へ)/u,
+      /\b(?:older|elder|big) sister\b/u, /\b(?:younger|little) sister\b/u, /姐姐|我姐/u, /妹妹|我妹/u],
+    ["行き先", /空港/u, /フェリー(?:乗り場|ターミナル)|船着き場/u,
+      /\bairport\b/u, /\bferry (?:terminal|pier|port)\b/u, /[機机][場场]/u, /[碼码][頭头]|渡[輪轮]站/u],
+    ["早くと遅く", /(?:いつも|予定|普段)より(?:少し|ちょっと)?早/u, /(?:いつも|予定|普段)より(?:少し|ちょっと)?遅/u,
+      /\bearlier\b/u, /\blater\b/u, /比.{1,8}早|提早|提前/u, /比.{1,8}晚|延[遲迟後后]/u],
+    ["位置", /の向かい(?:側|に|です)/u, /の(?:すぐ)?隣(?:に|です)/u,
+      /\b(?:across from|opposite)\b/u, /\b(?:next door to|next to|right beside)\b/u, /[對对]面/u, /隔壁|旁[邊边]/u],
     ["行き先", /マカオ|澳門/u, /香港/u, /\bmaca[ou]\b/u, /\bhong kong\b/u, /澳[门門]/u, /香港/u],
+    ["父と母", /(?:^|[のはとがを])父(?:の|に|が|は|と|を|です|から|へ)/u, /(?:^|[のはとがを])母(?:の|に|が|は|と|を|です|から|へ)/u,
+      /\b(?:dad|father)\b/u, /\b(?:mom|mum|mother)\b/u, /爸爸|我爸|父[亲親]/u, /[妈媽]{2}|我[妈媽]|母[亲親]/u],
     ["支払方法", /現金/u, /クレジットカード|カード払/u, /\bcash\b/u, /\b(?:credit|debit) card\b/u, /[现現]金/u, /信用卡|刷卡/u],
     ["貸す人と借りる人", /私[がは].{0,20}貸(?:し|す)/u, /私[がは].{0,20}借り/u,
       /\bi (?:lent|lend|loaned)\b/u, /\b(?:i borrowed|lent me|loaned me)\b/u, /我借[给給]|我把.{1,8}借[给給]/u, /借[给給]我|我[向跟].{1,6}借/u]

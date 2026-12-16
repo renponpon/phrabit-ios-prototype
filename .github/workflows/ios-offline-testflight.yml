@@ -68,7 +68,7 @@ jobs:
           xcrun swiftc -swift-version 5 -parse-as-library -D PHRABIT_FIXED_LAB \
             -target "$(uname -m)-apple-macosx26.4" \
             ../OfflineLab/LabCore.swift ../OfflineLab/LabQuality.swift ../OfflineLab/LabModel.swift ../OfflineLab/LabSpeech.swift \
-            TrialCore.swift TrialSpeechPolicy.swift TrialDeck.swift TrialSession.swift TrialChecks.swift \
+            TrialCore.swift TrialMeasurement.swift TrialSpeechPolicy.swift TrialDeck.swift TrialSession.swift TrialChecks.swift \
             -o "$RUNNER_TEMP/trial-checks"
           "$RUNNER_TEMP/trial-checks"
       - name: Build the selected pilot and original comparison without signing

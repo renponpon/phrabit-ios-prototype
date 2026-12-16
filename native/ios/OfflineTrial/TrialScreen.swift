@@ -79,7 +79,7 @@ struct TrialScreen<Lab: View>: View {
             }.disabled(!model.idle)
             Menu {
                 Button("言語と音声の準備") { model.presented = .setup }
-                Button("新しい48文を一括測定") { model.presented = .benchmark }
+                Button("新しい48文と音声を確認") { model.presented = .benchmark }
                 Button("従来の比較") { model.presented = .lab }
             } label: {
                 Image(systemName: "line.3.horizontal").font(.title3.bold())
@@ -257,7 +257,7 @@ private struct TrialHome: View {
 }
 
 @MainActor
-private struct TrialResult: View {
+struct TrialResult: View {
     @ObservedObject var model: TrialSession
     let answer: TrialAnswer
     let rephrase: () -> Void
@@ -268,9 +268,9 @@ private struct TrialResult: View {
             Text(answer.source).font(.body).foregroundStyle(Color.mist)
             Text(model.target.title).font(.footnote.bold()).foregroundStyle(Color.mist)
             if answer.confirmed {
-                Text(answer.text).font(.title.bold()).textSelection(.enabled)
+                resultText(answer.text).font(.title.bold())
                 if let reading = answer.reading {
-                    Text(reading).foregroundStyle(Color.mist).textSelection(.enabled)
+                    resultText(reading).foregroundStyle(Color.mist)
                 } else if answer.language != "en" {
                     Text("読みを確かめられないため、ピンインは表示・保存しません。").font(.footnote)
                 }
@@ -278,20 +278,31 @@ private struct TrialResult: View {
             if answer.requiresChoice {
                 Text(answer.decision.prompt ?? "使う表現の意味を確認してください。")
                     .font(.subheadline.bold()).foregroundStyle(.yellow)
-                candidate(0, label: "元の訳を確認して使う", text: answer.original)
+                if answer.originalAllowed {
+                    candidate(0, label: "元の訳を確認して使う", text: answer.original)
+                } else if !answer.confirmed {
+                    Text(answer.decision.options.isEmpty ? "元の訳は使わず、日本語を言い換えてください。" :
+                        "元の訳は使わず、意味が合う場合だけ次の候補を選んでください。").font(.footnote)
+                }
                 ForEach(answer.decision.options.indices, id: \.self) { index in
                     let item = answer.decision.options[index]
                     candidate(index + 1, label: item.label, text: item.text)
                 }
-                Button("日本語を言い換える", action: rephrase)
+                Button(model.checkOnly ? "表示を消す" : "日本語を言い換える", action: rephrase)
                     .font(.subheadline).frame(minHeight: 44)
             }
-            Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
-                .buttonStyle(TrialButton(primary: true))
-                .disabled(!answer.confirmed || model.isSaved || model.deck == nil)
+            if !model.checkOnly {
+                Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
+                    .buttonStyle(TrialButton(primary: true))
+                    .disabled(!answer.confirmed || model.isSaved || model.deck == nil)
+            }
             Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
             .background(Color.panel.opacity(0.8), in: RoundedRectangle(cornerRadius: 26))
+    }
+
+    @ViewBuilder private func resultText(_ value: String) -> some View {
+        if model.checkOnly { Text(value) } else { Text(value).textSelection(.enabled) }
     }
 
     private func candidate(_ index: Int, label: String, text: String) -> some View {

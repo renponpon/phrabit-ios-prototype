@@ -60,6 +60,144 @@ struct TrialChecks {
         preconditionFailure("Trial simulation timeout")
     }
 
+    private static func checkTravel(_ rules: TrialRules) throws {
+        let source = "母が弟を学校まで迎えに行きました。"
+        var answer = try rules.review(source, language: "zh", translation: "妈妈去接弟弟去学校了。")
+        precondition(!answer.confirmed && !answer.originalAllowed)
+        answer.choose(0)
+        precondition(!answer.confirmed && (try? rules.phrase(answer)) == nil)
+        answer.choose(1)
+        let fixed = try rules.phrase(answer)
+        precondition(fixed.text == "妈妈去学校接弟弟了。" && fixed.reading == "mā ma qù xué xiào jiē dì di le.")
+        let initial = try rules.review(source, language: "zh", translation: fixed.text)
+        precondition(initial.confirmed)
+        var reversed = try rules.review("空港から駅まで歩きます。", language: "en", translation: "I walk from the station to the airport.")
+        reversed.choose(0)
+        reversed.choose(1)
+        precondition(!reversed.confirmed && (try? rules.phrase(reversed)) == nil)
+    }
+
+    private static func checkMeasurement(_ rules: TrialRules, resources: URL, directory: URL, settings: UserDefaults) async throws {
+        let samples = try TrialSample.load(directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+        let prompts = TrialSample.voiceIDs.compactMap { id in samples.first { $0.id == id } }
+        precondition(prompts.map(\.language) == ["en", "zh", "traditional"])
+        let prompt = prompts[0]
+        let reference = try rules.review(prompt.source, language: prompt.language, translation: "Reference")
+        let row = try TrialObservation(prompt, answer: reference, elapsedMs: 40)
+        let rows = samples.enumerated().map { index, item in
+            if item.id == prompt.id { return row }
+            if index <= 1 || item.language != samples[index - 1].language {
+                return TrialObservation(item, failure: "missing", elapsedMs: 12)
+            }
+            return TrialObservation(item, failure: "skipped")
+        }
+        precondition((try? TrialMeasurement(rows: Array(rows.dropLast()), voice: nil)) == nil)
+        precondition((try? TrialObservation(prompts[1], answer: reference, elapsedMs: 1)) == nil)
+        let unknown = TrialVoiceScore(failed: samples[24], at: .microphone)
+        precondition((try? TrialMeasurement(rows: rows, voice: [unknown])) == nil)
+        let noVoice = try JSONEncoder().encode(TrialMeasurement(rows: rows, voice: nil))
+        precondition(!String(decoding: noVoice, as: UTF8.self).contains("\"voice\""))
+        let mic = TrialFakeVoice()
+        let translator = TrialFakeTranslator()
+        let previousTarget = settings.string(forKey: "OfflineTrial.target")
+        let model = TrialSession(directory: directory, resources: resources, translator: translator, speech: mic,
+                                 settings: settings, checkOnly: true)
+        var scores: [TrialVoiceScore] = []
+        var connected = true
+        @MainActor func attempt() {
+            model.measure(prompt, reference: row, offline: { !connected }, record: { scores.append($0) })
+        }
+        model.scene(.active)
+        TrialLaunch.enqueue()
+        model.handleShortcut()
+        TrialLaunch.clear()
+        model.beginVoice()
+        attempt()
+        precondition(mic.starts == 0 && model.idle && model.deck == nil)
+        connected = false
+        attempt()
+        try await eventually { model.phase == .recording }
+        model.scene(.background)
+        precondition(!mic.active && model.input.isEmpty && model.answer == nil && scores.isEmpty)
+        model.scene(.active)
+        attempt()
+        try await eventually { model.phase == .recording }
+        connected = true
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(!mic.active && translator.inputs.isEmpty && scores.isEmpty)
+        connected = false
+        mic.transcript = " " + prompt.source + "。"
+        translator.output = "Reference"
+        attempt()
+        attempt()
+        try await eventually { model.phase == .recording }
+        model.finishVoice(automatic: true)
+        try await eventually { model.idle }
+        precondition(scores.count == 1 && scores[0].matchesPrompt == true && scores[0].matchesTranslation == true)
+        precondition(scores[0].automaticStop == true && scores[0].times != nil && scores[0].matchesReading == nil)
+        mic.transcript = "絶対に書き出さない認識文"
+        translator.output = "PRIVATE AUDIO DERIVATIVE"
+        attempt()
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(scores.count == 2 && scores[1].matchesPrompt == false && scores[1].matchesTranslation == nil)
+        model.save()
+        model.clearMeasurement()
+        precondition(model.answer == nil && model.input.isEmpty && model.deck == nil)
+        mic.hasPermission = false
+        attempt()
+        try await eventually { model.idle }
+        precondition(scores.count == 3 && scores[2].matchesPrompt == nil && scores[2].times == nil)
+        precondition(scores[2].failure == .microphone)
+        precondition((try? TrialMeasurement(rows: rows, voice: scores + scores)) == nil)
+        let data = try JSONEncoder().encode(TrialMeasurement(rows: rows, voice: scores))
+        let json = String(decoding: data, as: UTF8.self)
+        precondition(json.contains("phrabit-recheck-1") && json.contains("matchesPrompt"))
+        precondition(!json.contains(mic.transcript) && !json.contains(translator.output))
+        let chinese = prompts[1]
+        guard let failedRow = rows.first(where: { $0.id == chinese.id }) else { preconditionFailure("Missing sample") }
+        mic.hasPermission = true
+        mic.transcript = " "
+        model.measure(chinese, reference: failedRow, offline: { true }, record: { scores.append($0) })
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(scores.last?.failure == .recognition && model.input.isEmpty)
+        mic.transcript = chinese.source
+        translator.installed = false
+        model.measure(chinese, reference: failedRow, offline: { true }, record: { scores.append($0) })
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(scores.last?.failure == .translation && model.input.isEmpty)
+        translator.installed = true
+        for sample in prompts.dropFirst() {
+            let output = sample.id == chinese.id ? "妈妈去接弟弟去学校了。" : "試譯。"
+            let fixed = try rules.review(sample.source, language: sample.language, translation: output)
+            let control = try TrialObservation(sample, answer: fixed, elapsedMs: 30)
+            mic.transcript = sample.source
+            translator.output = output
+            model.measure(sample, reference: control, offline: { true }, record: { scores.append($0) })
+            try await eventually { model.phase == .recording }
+            model.finishVoice()
+            try await eventually { model.idle }
+            guard let score = scores.last else { preconditionFailure("No voice comparison") }
+            precondition(score.id == sample.id && score.matchesPrompt == true && score.matchesTranslation == true)
+            precondition(score.readingAvailable == (fixed.reading != nil))
+            if fixed.reading != nil { precondition(score.matchesReading == true) }
+            if sample.id == chinese.id {
+                precondition(score.needsReview == true && model.answer?.originalAllowed == false)
+                model.choose(1)
+                precondition(model.answer?.text == "妈妈去学校接弟弟了。" && scores.last?.needsReview == true)
+            }
+            model.clearMeasurement()
+            precondition(model.input.isEmpty && model.answer == nil && model.deck == nil)
+        }
+        precondition(settings.string(forKey: "OfflineTrial.target") == previousTarget)
+    }
+
     static func main() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -76,6 +214,10 @@ struct TrialChecks {
         let voice = TrialFakeVoice()
         let translation = TrialFakeTranslator()
         let directory = root.appendingPathComponent("App", isDirectory: true)
+        let rules = try TrialRules(directory: resources)
+        try checkTravel(rules)
+        try await checkMeasurement(rules, resources: resources, directory: directory, settings: settings)
+        precondition(!manager.fileExists(atPath: directory.path))
         @MainActor func newSession() -> TrialSession {
             TrialSession(directory: directory, resources: resources, translator: translation, speech: voice, settings: settings)
         }
@@ -140,6 +282,13 @@ struct TrialChecks {
         precondition(model.automaticStop && translation.inputs == ["こんにちは"])
         precondition(model.timing.contains("録音要求") && model.timing.contains("音声認識"))
         precondition(model.answer?.text == "Hello!" && model.answer?.reading == nil)
+        translation.installed = false
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(model.automaticStop && model.answer?.text == "Hello!" && model.message == TrialIssue.missing.rawValue)
+        translation.installed = true
         model.save()
         model.save()
         guard let first = model.deck?.cards.first else { preconditionFailure("Not saved") }

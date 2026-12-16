@@ -16,9 +16,12 @@ targets:
       - ../OfflineLab/Cases.json
       - ../OfflineLab/QualityChecks.json
       - TrialSamples.json
+      - TrialRecheck.json
       - path: PrivacyInfo.xcprivacy
         buildPhase: resources
       - TrialBenchmark.swift
+      - TrialMeasurement.swift
+      - TrialVoiceCheck.swift
       - path: ../OfflineLab/Quality.js
         buildPhase: resources
       - path: Meaning.js

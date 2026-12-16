@@ -84,6 +84,9 @@ final class TrialSession: ObservableObject {
         var id: Int { rawValue }
     }
 
+    let checkOnly: Bool
+    private var measurement: (prompt: TrialSample, reference: TrialObservation, offline: () -> Bool,
+                              record: (TrialVoiceScore) -> Void)?
     private let directory: URL
     private let translator: any TrialTranslation
     private let speech: any TrialVoiceInput
@@ -100,19 +103,22 @@ final class TrialSession: ObservableObject {
     private var current = UUID()
 
     #if os(iOS)
-    convenience init() {
+    convenience init(checkOnly: Bool = false) {
         self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("OfflineTrial", isDirectory: true),
-                  resources: Bundle.main.resourceURL, translator: TrialTranslator(), speech: TrialSpeech(), settings: .standard)
+                  resources: Bundle.main.resourceURL, translator: TrialTranslator(), speech: TrialSpeech(), settings: .standard,
+                  checkOnly: checkOnly)
     }
     #endif
 
-    init(directory: URL, resources: URL?, translator: any TrialTranslation, speech: any TrialVoiceInput, settings: UserDefaults) {
+    init(directory: URL, resources: URL?, translator: any TrialTranslation, speech: any TrialVoiceInput,
+         settings: UserDefaults, checkOnly: Bool = false) {
+        self.checkOnly = checkOnly
         self.directory = directory
         self.translator = translator
         self.speech = speech
         self.settings = settings
         self.resources = resources
-        target = settings.string(forKey: "OfflineTrial.target").flatMap(LabTarget.init(rawValue:)) ?? .zh
+        if !checkOnly { target = settings.string(forKey: "OfflineTrial.target").flatMap(LabTarget.init(rawValue:)) ?? .zh }
     }
 
     var idle: Bool { phase == .idle }
@@ -126,6 +132,12 @@ final class TrialSession: ObservableObject {
 
     func scene(_ state: ScenePhase) {
         active = state == .active
+        if checkOnly {
+            if state == .background || (!active && (phase == .recording || phase == .recognizing || phase == .translating)) {
+                clearMeasurement("画面を離れたため音声と認識内容を破棄しました。")
+            }
+            return
+        }
         if state == .background {
             if !idle { cancel("画面を離れたため処理を中止しました。") }
             translator.reset()
@@ -152,7 +164,7 @@ final class TrialSession: ObservableObject {
     }
 
     func handleShortcut() {
-        guard active, let request = TrialLaunch.take(), idle, presented == nil else { return }
+        guard !checkOnly, active, let request = TrialLaunch.take(), idle, presented == nil else { return }
         tab = .home
         guard settings.bool(forKey: TrialLaunch.optIn), speech.hasPermission else {
             message = TrialIssue.locked.rawValue
@@ -172,7 +184,7 @@ final class TrialSession: ObservableObject {
         guard next != target, idle else { return }
         translator.reset()
         target = next
-        settings.set(next.rawValue, forKey: "OfflineTrial.target")
+        if !checkOnly { settings.set(next.rawValue, forKey: "OfflineTrial.target") }
         clearResult()
     }
 
@@ -192,9 +204,22 @@ final class TrialSession: ObservableObject {
     private func check(_ ticket: UUID) throws {
         try Task.checkCancellation()
         guard current == ticket else { throw CancellationError() }
+        if let measurement, !measurement.offline() { throw CancellationError() }
     }
 
     private func complete(_ status: String) {
+        if let pending = measurement {
+            measurement = nil
+            if pending.offline() {
+                let stage: TrialVoiceScore.Failure
+                switch phase {
+                case .recognizing: stage = .recognition
+                case .translating: stage = .translation
+                default: stage = .microphone
+                }
+                pending.record(TrialVoiceScore(failed: pending.prompt, at: stage))
+            }
+        }
         current = UUID()
         work = nil
         warming?.cancel()
@@ -214,6 +239,10 @@ final class TrialSession: ObservableObject {
         work?.cancel()
         speech.discard()
         translator.reset()
+        if checkOnly {
+            input = ""
+            clearResult()
+        }
         complete(status)
     }
 
@@ -307,8 +336,26 @@ final class TrialSession: ObservableObject {
         return Int(interval.seconds) * 1000 + Int(interval.attoseconds / 1_000_000_000_000_000)
     }
 
+    func clearMeasurement(_ reason: String = "") {
+        guard checkOnly else { return }
+        measurement = nil
+        cancel(reason)
+    }
+
+    func measure(_ prompt: TrialSample, reference: TrialObservation, offline: @escaping () -> Bool,
+                 record: @escaping (TrialVoiceScore) -> Void) {
+        guard checkOnly, active, idle, tab == .home, presented == nil, offline(),
+              TrialSample.voiceIDs.contains(prompt.id), reference.id == prompt.id,
+              let language = LabTarget(rawValue: prompt.language) else { return }
+        changeLanguage(language)
+        input = ""
+        clearResult()
+        measurement = (prompt, reference, offline, record)
+        beginVoice()
+    }
+
     func beginVoice(request: ContinuousClock.Instant = ContinuousClock.now) {
-        guard active, idle, tab == .home, presented == nil else { return }
+        guard active, idle, tab == .home, presented == nil, !checkOnly || measurement != nil else { return }
         launch(.starting) { [self] ticket in
             try await speech.begin()
             try check(ticket)
@@ -335,13 +382,12 @@ final class TrialSession: ObservableObject {
             try check(ticket)
             let clean = try normalized(text)
             if input.isEmpty { input = clean }
-            try await translate(clean, ticket: ticket, stopped: start)
-            automaticStop = automatic
+            try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
         }
     }
 
     func submit() {
-        guard active, idle, tab == .home else { return }
+        guard !checkOnly, active, idle, tab == .home else { return }
         launch(.translating) { [self] ticket in
             let text = try normalized(input)
             input = text
@@ -356,7 +402,7 @@ final class TrialSession: ObservableObject {
         return trimmed
     }
 
-    private func translate(_ source: String, ticket: UUID, stopped: ContinuousClock.Instant?) async throws {
+    private func translate(_ source: String, ticket: UUID, stopped: ContinuousClock.Instant?, automatic: Bool = false) async throws {
         phase = .translating
         warming?.cancel()
         warming = nil
@@ -369,11 +415,19 @@ final class TrialSession: ObservableObject {
         let end = ContinuousClock.now
         let translation = "翻訳・判定 \(elapsed(began, end)) ms"
         if let stopped, let startupMs {
+            if let pending = measurement {
+                let times = TrialVoiceTimes(startMs: startupMs, speechMs: elapsed(stopped, began),
+                                            translationMs: elapsed(began, end), stopToResultMs: elapsed(stopped, end))
+                measurement = nil
+                pending.record(TrialVoiceScore(prompt: pending.prompt, reference: pending.reference,
+                                              answer: reviewed, times: times, automaticStop: automatic))
+            }
             timing = "録音要求→開始 \(startupMs) ms ・ 停止→訳 \(elapsed(stopped, end)) ms\n" +
                      "内訳：音声認識 \(elapsed(stopped, began)) ms ・ " + translation
         } else {
             timing = translation
         }
+        automaticStop = automatic
         input = source
         answer = reviewed
         complete("")
@@ -386,6 +440,7 @@ final class TrialSession: ObservableObject {
     }
 
     private func update(_ change: (inout TrialDeck) throws -> Void) {
+        guard !checkOnly else { return }
         guard var copy = deck else { message = TrialIssue.persistence.rawValue; return }
         do {
             try copy.update(directory: directory, change)

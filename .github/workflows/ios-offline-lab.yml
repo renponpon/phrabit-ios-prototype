@@ -74,7 +74,7 @@ jobs:
           xcrun swiftc -swift-version 5 -parse-as-library -D PHRABIT_FIXED_LAB \
             -target "$(uname -m)-apple-macosx26.4" \
             ../OfflineLab/LabCore.swift ../OfflineLab/LabQuality.swift ../OfflineLab/LabModel.swift ../OfflineLab/LabSpeech.swift \
-            TrialCore.swift TrialSpeechPolicy.swift TrialDeck.swift TrialSession.swift TrialChecks.swift \
+            TrialCore.swift TrialMeasurement.swift TrialSpeechPolicy.swift TrialDeck.swift TrialSession.swift TrialChecks.swift \
             -o "$RUNNER_TEMP/trial-checks"
           "$RUNNER_TEMP/trial-checks"
       - name: Build the isolated iPhone trial without signing, launch or distribution
@@ -90,7 +90,7 @@ jobs:
           test ! -e "$app/_CodeSignature"
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/PlugIns"
-          for file in ../OfflineLab/{Cases.json,QualityChecks.json,Quality.js} Meaning.js StudyNotes.js TrialSamples.json; do
+          for file in ../OfflineLab/{Cases.json,QualityChecks.json,Quality.js} Meaning.js StudyNotes.js TrialSamples.json TrialRecheck.json; do
             cmp "$file" "$app/$(basename "$file")"
           done
           test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = 'com.phrabit.offlinetrial'
