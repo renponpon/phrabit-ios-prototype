@@ -8,7 +8,7 @@ final class TrialTranslator: TrialTranslation {
     private var currentLanguage: String?
     private var epoch = UUID()
 
-    private static func elapsed(from start: UInt64) -> Double {
+    nonisolated private static func elapsed(from start: UInt64) -> Double {
         Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
     }
 
