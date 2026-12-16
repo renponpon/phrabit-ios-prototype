@@ -1,8 +1,10 @@
 import Foundation
+import Translation
 
 @main
 struct LabChecks {
-    static func main() throws {
+    @MainActor
+    static func main() async throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: "Cases.json"))
         let cases = try LabCase.load(data)
         precondition(cases.compactMap(\.card).count == 8)
@@ -45,7 +47,104 @@ struct LabChecks {
         let correct = LabReading.score(decoded.diagnostic)
         print("macOS Foundation diagnostic only: \(correct)/\(probes.count) context readings; not an iPhone result.")
         try checkQuality(cases)
+        try await checkRecovery(cases)
         print("Offline lab: corpus, schedule, statistics and export checks passed.")
+    }
+
+    @MainActor
+    static func checkRecovery(_ cases: [LabCase]) async throws {
+        if #available(macOS 26.4, iOS 26.4, *) {
+            let causes: [(Error, LabOutcome)] = [
+                (CancellationError(), .cancelled), (TranslationError.alreadyCancelled, .cancelled),
+                (TranslationError.notInstalled, .notInstalled),
+                (TranslationError.unsupportedSourceLanguage, .unsupported),
+                (TranslationError.unsupportedTargetLanguage, .unsupported),
+                (TranslationError.unsupportedLanguagePairing, .unsupported),
+                (TranslationError.nothingToTranslate, .noText),
+                (TranslationError.unableToIdentifyLanguage, .unidentified),
+                (TranslationError.internalError, .engine),
+                (CocoaError(.xpcConnectionInterrupted), .interrupted),
+                (CocoaError(.xpcConnectionInvalid), .interrupted),
+                (CocoaError(.fileReadUnknown), .other)
+            ]
+            for (error, expected) in causes {
+                precondition(LabOutcome.failure(error) == expected)
+            }
+        }
+        let sentences = cases.map(\.source)
+        func stub(_ outcome: LabOutcome, _ checking: Bool) -> LabReply {
+            let trace = LabAttempt(outcome: outcome, startMs: 20, readyMs: checking ? 1 : nil,
+                                   callMs: outcome == .notReady ? nil : 12)
+            return LabReply(attempt: trace, text: outcome == .ok ? "Example" : nil)
+        }
+        let temporary: [LabOutcome] = [.notReady, .empty, .interrupted, .engine]
+        for failure in temporary {
+            let recovery = LabRecovery()
+            var inputs: [String] = []
+            var checks: [Bool] = []
+            var restarts = 0
+            let replies = try await recovery.translate(sentences[0], attempt: { source, check in
+                inputs.append(source)
+                checks.append(check)
+                return stub(inputs.count == 1 ? failure : .ok, check)
+            }, restart: { restarts += 1 })
+            precondition(replies.map(\.attempt.outcome) == [failure, .ok] && replies.last?.text == "Example")
+            precondition(inputs == [sentences[0], sentences[0]] && checks == [true, true])
+            precondition(restarts == 1 && !recovery.stopped)
+            let later = try await recovery.translate(sentences[1], attempt: { source, check in
+                precondition(!check && source == sentences[1])
+                return stub(.engine, check)
+            }, restart: { preconditionFailure("Retry budget exhausted") })
+            precondition(later.count == 1 && recovery.stopped)
+        }
+        for failure in [LabOutcome.engine, .notReady, .empty, .interrupted, .cancelled, .notInstalled, .unsupported, .other] {
+            let recovery = LabRecovery()
+            var calls = 0
+            var restarts = 0
+            for index in 0..<54 {
+                let replies = try await recovery.translate(sentences[index % sentences.count], attempt: { source, check in
+                    precondition(check && source == sentences[0])
+                    calls += 1
+                    return stub(failure, check)
+                }, restart: { restarts += 1 })
+                precondition(replies.isEmpty == (index > 0))
+            }
+            precondition(recovery.stopped && calls == 1 + restarts)
+            precondition(restarts == (temporary.contains(failure) ? 1 : 0))
+        }
+        let warming = LabRecovery()
+        var elapsedMs = 0
+        var calls = 0
+        for index in 0..<54 {
+            let sentence = sentences[index % sentences.count]
+            let replies = try await warming.translate(sentence, attempt: { source, check in
+                precondition(source == sentence && check == (index == 0))
+                calls += 1
+                return stub(elapsedMs < 2710 ? .engine : .ok, check)
+            }, restart: { elapsedMs += LabRecovery.delaySeconds * 1000 })
+            precondition(replies.last?.attempt.outcome == .ok && replies.count == (index == 0 ? 2 : 1))
+        }
+        precondition(calls == 55 && !warming.stopped)
+        let nextLanguage = LabRecovery()
+        for outcome in [LabOutcome.noText, .ok, .unidentified, .noText] {
+            let replies = try await nextLanguage.translate(sentences[0], attempt: { _, check in
+                stub(outcome, check)
+            }, restart: { preconditionFailure("Input errors are not transient") })
+            precondition(replies.count == 1)
+        }
+        precondition(nextLanguage.stopped)
+        let cancelled = LabRecovery()
+        var attempts = 0
+        do {
+            _ = try await cancelled.translate(sentences[0], attempt: { _, check in
+                attempts += 1
+                return stub(.engine, check)
+            }, restart: { throw CancellationError() })
+            preconditionFailure("Cancellation swallowed")
+        } catch is CancellationError {
+            precondition(attempts == 1)
+        }
+        print("Offline startup: same-input recovery, readiness, cutoffs and cancellation passed.")
     }
 
     static func checkQuality(_ cases: [LabCase]) throws {
@@ -53,6 +152,12 @@ struct LabChecks {
         let study = try LabQuality(directory: directory)
         let schedule = study.rounds(cases)
         precondition(schedule.map(\.language) == ["en", "zh", "traditional"])
+        let reversed = study.rounds(cases, englishFirst: false)
+        precondition(reversed.map(\.language) == ["zh", "en", "traditional"])
+        for round in reversed {
+            let prior = schedule.first { $0.language == round.language }
+            precondition(prior?.examples.map(\.id) == round.examples.map(\.id))
+        }
         precondition(schedule.map(\.examples.count) == [54, 54, 10])
         precondition(schedule.allSatisfy { $0.mode == .fast })
         let entries = schedule.flatMap { round in round.examples.map { round.language + ":" + $0.id } }
@@ -107,6 +212,19 @@ struct LabChecks {
         precondition(decoded.scores?.count == 120 && decoded.diagnostic == scores.prefix(12).map(\.raw))
         precondition(decoded.rows.first?.reading == row.reading && decoded.rows.first?.reviewMs == row.reviewMs)
         precondition(decoded.rows.first?.decision?.reading?.text == share.reading?.text)
+        let initial = LabAttempt(outcome: .notReady, startMs: 20, readyMs: 2, callMs: nil)
+        let final = LabAttempt(outcome: .ok, startMs: 3022, readyMs: 1, callMs: 30)
+        var recovered = row
+        recovered.attempts = [initial, final]
+        precondition(final.endMs - initial.startMs == 3033)
+        precondition(LabReading.warmReviewTimes([recovered, row, recovered]) == [0.3])
+        let later = LabAttempt(outcome: .ok, startMs: 4000, readyMs: 1, callMs: 30)
+        let control = LabRepeat(language: row.language, id: row.id, attempt: later, sameText: true)
+        let diagnostic = LabReport(cases: cases + study.extras, rows: [recovered], scores: scores, repeats: [control])
+        let saved = try JSONDecoder().decode(LabReport.self, from: JSONEncoder().encode(diagnostic))
+        precondition(saved.schema == "phrabit-offline-quality-2" && saved.rows.first?.recovered == true)
+        precondition(saved.rows.first?.attempts?.first?.outcome == .notReady && saved.repeats?.first?.sameText == true)
+        precondition(decoded.repeats == nil && decoded.rows.first?.attempts == nil)
         print("Offline quality: 118 scheduled examples and 120 separate reading checks; local rules and export OK.")
     }
 }

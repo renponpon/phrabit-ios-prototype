@@ -27,6 +27,7 @@ private struct LabScreen: View {
     @Environment(\.scenePhase) private var scene
     @State private var exporting = false
     @State private var exportMessage = ""
+    @State private var englishFirst = false
     #if !PHRABIT_FIXED_LAB
     @State private var showVoice = false
     #endif
@@ -54,7 +55,7 @@ private struct LabScreen: View {
                 if state == .background { model.backgrounded() }
             }
             .fileExporter(isPresented: $exporting, document: model.report.map { FixedReport($0) },
-                          contentType: .json, defaultFilename: model.report?.scores == nil ? "Phrabit-Offline" : "Phrabit-Quality") { result in
+                          contentType: .json, defaultFilename: model.report?.scores == nil ? "Phrabit-Offline" : "Phrabit-Startup") { result in
                 exportMessage = (try? result.get()) == nil ? "保存できませんでした。" : "固定文の結果を保存しました。"
             }
         }
@@ -62,7 +63,7 @@ private struct LabScreen: View {
 
     @ViewBuilder private var preparation: some View {
         Section("1　接続中に言語を準備") {
-            Text("4.1で言語を準備済みなら、下の「2」へ進めます。").font(.footnote)
+            Text("言語を準備済みなら、下の「2」へ進めます。").font(.footnote)
             ForEach(LabTarget.allCases, id: \.rawValue) { target in
                 Button { model.prepare(target) } label: {
                     Label("日本語 → " + target.title,
@@ -81,10 +82,11 @@ private struct LabScreen: View {
 
     @ViewBuilder private var measurement: some View {
         Section("2　機内モードにして Wi-Fi もオフ") {
-            Text("速度優先で元の64件と言い換え54件を翻訳します。普通話の読みは、調整に使った72か所と別の48か所を分けて比べます。")
+            Text(englishFirst ? "英語 → 中国語・簡体 → 繁体の順で測ります。" : "前回と順番を変え、中国語・簡体 → 英語 → 繁体の順で測ります。")
+            Text("固定文118件が対象です。英語と簡体字は、測定できた場合に先頭の文を最後に再確認します。再確認は件数に含めません。").font(.footnote)
             Button("改善版をまとめて検証（マイクなし）") {
                 exportMessage = ""
-                model.measureQuality()
+                model.measureQuality(englishFirst: englishFirst)
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.offline != true || model.phase != .idle || model.cases.isEmpty || model.quality == nil)
@@ -94,7 +96,9 @@ private struct LabScreen: View {
             if model.phase != .idle {
                 Button("中止", role: .destructive) { model.cancel("中止しました。") }
             }
-            DisclosureGroup("前回と同じ比較をする場合") {
+            DisclosureGroup("測定順の変更・以前の比較") {
+                Toggle("改善版を英語から測る（5.1と同じ順）", isOn: $englishFirst)
+                    .disabled(model.phase != .idle)
                 Text("元の64件を速度優先・品質優先で測ります。画面上の前の結果は消えます。")
                 Button("元の128件を比較") {
                     exportMessage = ""
@@ -108,10 +112,13 @@ private struct LabScreen: View {
         if let report = model.report {
             Section("結果の書き出し") {
                 Button("固定文の結果をファイルに保存") { exporting = true }.disabled(model.phase != .idle)
-                Text("「このiPhone内」を選んでください。言い換えボタンの選択は記録しません。").font(.footnote)
+                Text("「このiPhone内」を選んでください。固定文の結果・所要時間・失敗区分だけを保存します。").font(.footnote)
                 if !exportMessage.isEmpty { Text(exportMessage) }
             }
             if let scores = report.scores {
+                if let repeats = report.repeats {
+                    StartupResults(rows: report.rows, repeats: repeats)
+                }
                 QualityResults(rows: report.rows, cases: model.cases + (model.quality?.extras ?? []), scores: scores)
             } else {
                 previousResults(report)
@@ -212,6 +219,44 @@ private struct LabScreen: View {
     }
 }
 
+private struct StartupResults: View {
+    let rows: [LabReading]
+    let repeats: [LabRepeat]
+
+    var body: some View {
+        Section("開始時の確認・測定順") {
+            ForEach(rows.filter(\.first), id: \.language) { first in
+                let group = rows.filter { $0.language == first.language }
+                let acquired = group.filter { $0.status == "ok" }.count
+                let skipped = group.filter { $0.status == "skipped" }.count
+                let target = LabTarget(rawValue: first.language)?.title ?? first.language
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(target)　\(acquired) / \(group.count) 件取得").font(.headline)
+                    if let initial = first.attempts?.first {
+                        Text("先頭：\(initial.outcome.title)")
+                        if let success = group.first(where: { $0.status == "ok" })?.attempts?.last {
+                            Text("最初の訳まで：\(success.endMs - initial.startMs, specifier: "%.0f") ms（再試行の待ち時間込み）")
+                        }
+                        if let retried = group.first(where: { $0.attempts?.count == 2 }),
+                           let attempts = retried.attempts {
+                            Text("再試行：\(attempts[0].outcome.title) → \(attempts[1].outcome.title)")
+                        }
+                        if let control = repeats.first(where: { $0.language == first.language }) {
+                            Text("先頭の文を再確認：" + (control.sameText.map { $0 ? "同じ訳" : "異なる訳" } ?? control.attempt.outcome.title))
+                        }
+                        if let reason = group.last(where: { $0.status == "failed" })?.attempts?.last?.outcome {
+                            Text("失敗：\(reason.title)・未実施 \(skipped) 件").foregroundStyle(.orange)
+                        }
+                    } else {
+                        Text(first.status == "missing" ? "言語データが必要です" : "非対応のため未実施").foregroundStyle(.orange)
+                    }
+                }.font(.footnote)
+            }
+            Text("取得件数は訳の正解数ではありません。再試行は一時的な失敗に限り各言語で最大1回です。").font(.footnote)
+        }
+    }
+}
+
 private struct QualityResults: View {
     let rows: [LabReading]
     let cases: [LabCase]
@@ -222,6 +267,8 @@ private struct QualityResults: View {
     private var visible: [LabReading] {
         rows.filter { row in
             guard row.language == language else { return false }
+            if onlyChanges && ["skipped", "missing", "unsupported"].contains(row.status) { return false }
+            if row.recovered { return true }
             guard onlyChanges, let decision = row.decision, decision.prompt == nil else { return true }
             guard let reading = decision.reading else { return false }
             return reading.changes > 0 || reading.text == nil
@@ -235,8 +282,8 @@ private struct QualityResults: View {
             let adjusted = readings.filter { $0.changes > 0 && $0.text != nil }.count
             let withheld = readings.filter { $0.text == nil }.count
             Text("意味の確認 \(alerts) 件・読みの補正 \(adjusted) 件・読みの保留 \(withheld) 件")
-            if let median = LabReport.median(rows.filter { !$0.first }.compactMap(\.reviewMs)) {
-                Text("判定の処理時間・中央値 \(median, specifier: "%.2f") ms（翻訳・最初の1件を除く）").font(.footnote)
+            if let median = LabReport.median(LabReading.warmReviewTimes(rows)) {
+                Text("判定の処理時間・中央値 \(median, specifier: "%.2f") ms（翻訳・各言語の最初の成功・再試行を除く）").font(.footnote)
             }
             Text("確認の案内は誤訳の確定ではありません。選んだ言い換えも練習には追加しません。").font(.footnote)
             Picker("表示言語", selection: $language) {
@@ -244,7 +291,7 @@ private struct QualityResults: View {
                     Text(target.title).tag(target.rawValue)
                 }
             }
-            Toggle("確認・補正・未取得のある文だけ", isOn: $onlyChanges)
+            Toggle("確認・補正・再試行・失敗のある文だけ", isOn: $onlyChanges)
             if visible.isEmpty { Text("該当する文はありません。") }
             ForEach(visible, id: \.id) { row in
                 if let sample = cases.first(where: { $0.id == row.id }) {
@@ -282,6 +329,9 @@ private struct QualityExample: View {
     @State private var selection: String?
 
     var body: some View {
+        if let attempts = row.attempts, attempts.count == 2 {
+            Text("初回：\(attempts[0].outcome.title) → 再試行：\(attempts[1].outcome.title)").font(.caption)
+        }
         if let decision = row.decision, let original = row.text {
             if let prompt = decision.prompt {
                 Text(prompt).foregroundStyle(.orange)
@@ -302,8 +352,10 @@ private struct QualityExample: View {
             } else {
                 translation(original, decision)
             }
+        } else if let failure = row.attempts?.last {
+            Text(failure.outcome.title).foregroundStyle(.orange)
         } else {
-            Text(row.status == "missing" ? "要ダウンロード" : row.status == "unsupported" ? "非対応" : "翻訳失敗")
+            Text(row.status == "skipped" ? "この言語の処理を停止したため未実施" : row.status == "missing" ? "要ダウンロード" : "非対応")
         }
     }
 

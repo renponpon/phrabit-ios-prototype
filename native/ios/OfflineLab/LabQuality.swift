@@ -91,11 +91,13 @@ final class LabQuality {
         }
     }
 
-    func rounds(_ cases: [LabCase]) -> [LabRound] {
-        LabRound.schedule(cases).filter { $0.mode == .fast }.map { round in
+    func rounds(_ cases: [LabCase], englishFirst: Bool = true) -> [LabRound] {
+        var rounds = LabRound.schedule(cases).filter { $0.mode == .fast }.map { round in
             let examples = extras.filter { round.language != "traditional" || $0.group == "contrast-macau" }
             return LabRound(language: round.language, mode: round.mode, examples: round.examples + examples)
         }
+        if !englishFirst { rounds.swapAt(0, 1) }
+        return rounds
     }
 
     private func invoke<Result: Decodable>(_ method: String, arguments: [Any]) throws -> Result {

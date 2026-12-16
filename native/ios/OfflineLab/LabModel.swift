@@ -213,19 +213,67 @@ final class LabModel: ObservableObject {
         runMeasurement(nil)
     }
 
-    func measureQuality() {
+    func measureQuality(englishFirst: Bool) {
         guard let quality else { return }
-        runMeasurement(quality)
+        runMeasurement(quality, englishFirst: englishFirst)
     }
 
-    private func runMeasurement(_ study: LabQuality?) {
+    private func attempt(_ source: String, checkReady: Bool, since origin: UInt64) async throws -> LabReply {
+        try checkIsolation()
+        guard let engine = translation else { throw LabIssue.translation }
+        let startMs = elapsed(origin)
+        var readyMs: Double?
+        if checkReady {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let ready = await engine.isReady
+            readyMs = elapsed(start)
+            try checkIsolation()
+            if !ready {
+                return LabReply(attempt: LabAttempt(outcome: .notReady, startMs: startMs, readyMs: readyMs, callMs: nil),
+                                text: nil)
+            }
+        }
+        let start = DispatchTime.now().uptimeNanoseconds
+        let text: String?
+        let outcome: LabOutcome
+        let callMs: Double
+        do {
+            let response = try await engine.translate(source)
+            callMs = elapsed(start)
+            let value = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+            text = value.isEmpty ? nil : value
+            outcome = value.isEmpty ? .empty : .ok
+        } catch {
+            callMs = elapsed(start)
+            text = nil
+            outcome = LabOutcome.failure(error)
+        }
+        try checkIsolation()
+        return LabReply(attempt: LabAttempt(outcome: outcome, startMs: startMs, readyMs: readyMs, callMs: callMs),
+                        text: text)
+    }
+
+    private func restart(_ target: LabTarget, mode: LabMode) async throws {
+        try checkIsolation()
+        translation?.cancel()
+        translation = nil
+        message = target.title + "の準備を再確認します。\(LabRecovery.delaySeconds)秒後に同じ文で1回だけ再試行します…"
+        watchForStalls()
+        try await Task.sleep(for: .seconds(LabRecovery.delaySeconds))
+        try checkIsolation()
+        translation = session(target, mode)
+    }
+
+    private func runMeasurement(_ study: LabQuality?, englishFirst: Bool = true) {
         guard phase == .idle, offline == true, !cases.isEmpty else { return }
         report = nil
         voiceResult = ""
         message = "言語の準備状況を確認中…"
         start(.measuring) { [self] in
+            let origin = DispatchTime.now().uptimeNanoseconds
             var rows: [LabReading] = []
-            let rounds = study?.rounds(cases) ?? LabRound.schedule(cases)
+            var repeats: [LabRepeat] = []
+            let rounds = study?.rounds(cases, englishFirst: englishFirst) ?? LabRound.schedule(cases)
             let count = rounds.reduce(0) { $0 + $1.examples.count }
             for round in rounds {
                 try checkIsolation()
@@ -234,41 +282,53 @@ final class LabModel: ObservableObject {
                 let setupStart = DispatchTime.now().uptimeNanoseconds
                 let availability = await installed(target, round.mode)
                 try checkIsolation()
-                let engine = availability == .installed ? session(target, round.mode) : nil
-                translation = engine
+                translation = availability == .installed ? session(target, round.mode) : nil
                 let setupMs = elapsed(setupStart)
+                let recovery = LabRecovery()
+                let firstIndex = rows.count
                 for (index, example) in round.examples.enumerated() {
                     try checkIsolation()
-                    watchForStalls()
-                    message = "\(rows.count + 1) / \(count)　\(target.title)・\(round.mode.title)"
+                    if !recovery.stopped {
+                        watchForStalls()
+                        message = "\(rows.count + 1) / \(count)　\(target.title)・\(round.mode.title)"
+                    }
                     var status = availability == .supported ? "missing" : "unsupported"
                     var text: String?
                     var pinyin: String?
                     var milliseconds: Double?
                     var readingMs: Double?
-                    if let engine {
-                        let start = DispatchTime.now().uptimeNanoseconds
-                        do {
-                            let response = try await engine.translate(example.source)
-                            milliseconds = elapsed(start)
-                            let value = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !value.isEmpty else { throw LabIssue.translation }
+                    var traces: [LabAttempt]?
+                    if recovery.stopped {
+                        status = "skipped"
+                    } else if translation != nil {
+                        let replies: [LabReply]
+                        if study != nil {
+                            replies = try await recovery.translate(example.source, attempt: { source, checkReady in
+                                try await self.attempt(source, checkReady: checkReady, since: origin)
+                            }, restart: {
+                                try await self.restart(target, mode: round.mode)
+                            })
+                            traces = replies.map(\.attempt)
+                        } else {
+                            replies = [try await attempt(example.source, checkReady: false, since: origin)]
+                        }
+                        if let reply = replies.last, let value = reply.text {
+                            status = "ok"
+                            milliseconds = reply.attempt.callMs
                             text = value
                             if target != .en {
                                 let readingStart = DispatchTime.now().uptimeNanoseconds
                                 pinyin = reading(value, target)
                                 readingMs = elapsed(readingStart)
                             }
-                            status = "ok"
-                        } catch {
-                            milliseconds = nil
+                        } else {
                             status = "failed"
                         }
                     }
                     try checkIsolation()
                     var row = LabReading(id: example.id, language: round.language, mode: round.mode, first: index == 0,
                         status: status, setupMs: index == 0 ? setupMs : nil, translationMs: milliseconds,
-                        pinyinMs: readingMs, text: text, reading: pinyin)
+                        pinyinMs: readingMs, text: text, reading: pinyin, attempts: traces)
                     if let study, let text {
                         let reviewStart = DispatchTime.now().uptimeNanoseconds
                         row.decision = try study.review(source: example.source, language: round.language,
@@ -279,13 +339,27 @@ final class LabModel: ObservableObject {
                     await Task.yield()
                 }
                 try checkIsolation()
+                if study != nil, target != .traditional, !recovery.stopped, let example = round.examples.first,
+                   let original = rows[firstIndex].text {
+                    watchForStalls()
+                    message = target.title + "の先頭の文をもう一度確認しています…"
+                    let control = try await attempt(example.source, checkReady: true, since: origin)
+                    repeats.append(LabRepeat(language: round.language, id: example.id, attempt: control.attempt,
+                                             sameText: control.text.map { $0 == original }))
+                }
+                try checkIsolation()
                 translation = nil
             }
             let summary = try LabReport(cases: cases + (study?.extras ?? []), rows: rows,
-                                        scores: study?.diagnostics())
+                                        scores: study?.diagnostics(), repeats: study == nil ? nil : repeats)
             try checkIsolation()
             report = summary
             let succeeded = rows.filter { $0.status == "ok" }.count
+            if study != nil {
+                let recovered = rows.filter(\.recovered).count
+                let skipped = rows.filter { $0.status == "skipped" }.count
+                return "訳文を取得 \(succeeded) / \(count) 件（うち再試行で取得 \(recovered) 件）。連続失敗を防ぐため未実施 \(skipped) 件。"
+            }
             return "訳文を取得 \(succeeded) / \(count) 件。訳の正しさを示す件数ではありません。"
         }
     }

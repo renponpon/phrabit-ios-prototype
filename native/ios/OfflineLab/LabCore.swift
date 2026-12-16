@@ -1,4 +1,5 @@
 import Foundation
+import Translation
 
 struct LabCase: Codable, Identifiable {
     struct Reply: Codable {
@@ -66,6 +67,108 @@ struct LabRound {
     }
 }
 
+enum LabOutcome: String, Codable {
+    case ok, notReady, notInstalled, unsupported, cancelled, noText, unidentified
+    case empty, engine, interrupted, other
+
+    @available(iOS 26.4, macOS 26.4, *)
+    static func failure(_ error: Error) -> Self {
+        switch error {
+        case is CancellationError, TranslationError.alreadyCancelled: return .cancelled
+        case TranslationError.notInstalled: return .notInstalled
+        case TranslationError.unsupportedSourceLanguage, TranslationError.unsupportedTargetLanguage,
+             TranslationError.unsupportedLanguagePairing: return .unsupported
+        case TranslationError.nothingToTranslate: return .noText
+        case TranslationError.unableToIdentifyLanguage: return .unidentified
+        case TranslationError.internalError: return .engine
+        case let cocoa as CocoaError where cocoa.code == .xpcConnectionInterrupted || cocoa.code == .xpcConnectionInvalid:
+            return .interrupted
+        default: return .other
+        }
+    }
+
+    var retryable: Bool {
+        switch self {
+        case .notReady, .empty, .engine, .interrupted: return true
+        default: return false
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .ok: return "訳文を取得"
+        case .notReady: return "翻訳の準備が未完了"
+        case .notInstalled: return "言語データが利用不可"
+        case .unsupported: return "非対応の言語・組み合わせ"
+        case .cancelled: return "翻訳処理が中断"
+        case .noText: return "翻訳対象なし"
+        case .unidentified: return "入力言語を判別できません"
+        case .empty: return "訳文が空"
+        case .engine: return "翻訳エンジンの内部エラー"
+        case .interrupted: return "端末内の翻訳サービスが中断"
+        case .other: return "その他の翻訳エラー"
+        }
+    }
+}
+
+struct LabAttempt: Codable {
+    let outcome: LabOutcome
+    let startMs: Double
+    let readyMs: Double?
+    let callMs: Double?
+
+    var endMs: Double { startMs + (readyMs ?? 0) + (callMs ?? 0) }
+}
+
+struct LabReply {
+    let attempt: LabAttempt
+    let text: String?
+}
+
+struct LabRepeat: Codable {
+    let language: String
+    let id: String
+    let attempt: LabAttempt
+    let sameText: Bool?
+}
+
+@MainActor
+final class LabRecovery {
+    static let delaySeconds = 3
+    private var started = false
+    private var retried = false
+    private var previousInputError = false
+    private(set) var stopped = false
+
+    func translate(_ source: String, attempt: (String, Bool) async throws -> LabReply,
+                   restart: () async throws -> Void) async throws -> [LabReply] {
+        try Task.checkCancellation()
+        guard !stopped else { return [] }
+        var reply = try await attempt(source, !started)
+        started = true
+        var replies = [reply]
+        try Task.checkCancellation()
+        if !retried && reply.attempt.outcome.retryable {
+            retried = true
+            try await restart()
+            try Task.checkCancellation()
+            reply = try await attempt(source, true)
+            replies.append(reply)
+            try Task.checkCancellation()
+        }
+        switch reply.attempt.outcome {
+        case .ok:
+            previousInputError = false
+        case .noText, .unidentified:
+            stopped = previousInputError || replies.count > 1
+            previousInputError = true
+        default:
+            stopped = true
+        }
+        return replies
+    }
+}
+
 struct LabReading: Codable {
     let id: String
     let language: String
@@ -79,6 +182,17 @@ struct LabReading: Codable {
     let reading: String?
     var decision: LabDecision? = nil
     var reviewMs: Double? = nil
+    var attempts: [LabAttempt]? = nil
+
+    var recovered: Bool { attempts?.count == 2 && status == "ok" }
+
+    static func warmReviewTimes(_ rows: [LabReading]) -> [Double] {
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard row.status == "ok", !seen.insert(row.language).inserted, !row.recovered else { return nil }
+            return row.reviewMs
+        }
+    }
 
     static let probes = [
         ("我得等下一班车。", 1, "děi"), ("我只想换一张票。", 1, "zhǐ"),
@@ -116,14 +230,16 @@ struct LabReport: Codable {
     let diagnostic: [String?]
     let rows: [LabReading]
     let scores: [LabPronunciation]?
+    let repeats: [LabRepeat]?
 
-    init(cases: [LabCase], rows: [LabReading], scores: [LabPronunciation]? = nil) {
-        schema = scores == nil ? "phrabit-offline-2" : "phrabit-offline-quality-1"
+    init(cases: [LabCase], rows: [LabReading], scores: [LabPronunciation]? = nil, repeats: [LabRepeat]? = nil) {
+        schema = scores == nil ? "phrabit-offline-2" : repeats == nil ? "phrabit-offline-quality-1" : "phrabit-offline-quality-2"
         pathState = "unsatisfied"
         sources = cases.map(\.source)
         diagnostic = scores?.prefix(LabReading.probes.count).map(\.raw) ?? LabReading.sampleReadings()
         self.rows = rows
         self.scores = scores
+        self.repeats = repeats
     }
 
     func common(_ mode: LabMode, cases: [LabCase]) -> [Double] {
