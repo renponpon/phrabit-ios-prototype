@@ -9,6 +9,10 @@ targets:
     platform: iOS
     sources:
       - LabCore.swift
+      - LabQuality.swift
+      - path: Quality.js
+        buildPhase: resources
+      - QualityChecks.json
       - LabModel.swift
       - LabApp.swift
       - LabSpeech.swift

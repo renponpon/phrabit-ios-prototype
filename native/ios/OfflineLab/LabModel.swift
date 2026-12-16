@@ -28,6 +28,7 @@ final class LabModel: ObservableObject {
     enum Phase { case idle, preparing, measuring, starting, recording, recognizing }
 
     let cases: [LabCase]
+    let quality = try? LabQuality(directory: Bundle.main.bundleURL)
     private let japanese = Locale.Language(identifier: "ja")
     private let monitor = NWPathMonitor()
     #if !PHRABIT_FIXED_LAB
@@ -209,13 +210,22 @@ final class LabModel: ObservableObject {
     }
 
     func measure() {
+        runMeasurement(nil)
+    }
+
+    func measureQuality() {
+        guard let quality else { return }
+        runMeasurement(quality)
+    }
+
+    private func runMeasurement(_ study: LabQuality?) {
         guard phase == .idle, offline == true, !cases.isEmpty else { return }
         report = nil
         voiceResult = ""
         message = "言語の準備状況を確認中…"
         start(.measuring) { [self] in
             var rows: [LabReading] = []
-            let rounds = LabRound.schedule(cases)
+            let rounds = study?.rounds(cases) ?? LabRound.schedule(cases)
             let count = rounds.reduce(0) { $0 + $1.examples.count }
             for round in rounds {
                 try checkIsolation()
@@ -256,19 +266,27 @@ final class LabModel: ObservableObject {
                         }
                     }
                     try checkIsolation()
-                    rows.append(LabReading(id: example.id, language: round.language, mode: round.mode, first: index == 0,
+                    var row = LabReading(id: example.id, language: round.language, mode: round.mode, first: index == 0,
                         status: status, setupMs: index == 0 ? setupMs : nil, translationMs: milliseconds,
-                        pinyinMs: readingMs, text: text, reading: pinyin))
+                        pinyinMs: readingMs, text: text, reading: pinyin)
+                    if let study, let text {
+                        let reviewStart = DispatchTime.now().uptimeNanoseconds
+                        row.decision = try study.review(source: example.source, language: round.language,
+                                                        text: text, reading: pinyin)
+                        row.reviewMs = elapsed(reviewStart)
+                    }
+                    rows.append(row)
                     await Task.yield()
                 }
                 try checkIsolation()
                 translation = nil
             }
-            let summary = LabReport(cases: cases, rows: rows)
+            let summary = try LabReport(cases: cases + (study?.extras ?? []), rows: rows,
+                                        scores: study?.diagnostics())
             try checkIsolation()
             report = summary
             let succeeded = rows.filter { $0.status == "ok" }.count
-            return "翻訳成功 \(succeeded) / \(count)。未準備・非対応・失敗は集計から分けています。"
+            return "訳文を取得 \(succeeded) / \(count) 件。訳の正しさを示す件数ではありません。"
         }
     }
 

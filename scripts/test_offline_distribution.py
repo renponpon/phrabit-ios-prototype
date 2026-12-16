@@ -139,8 +139,9 @@ class ComparisonTests(unittest.TestCase):
             app = Path(directory) / "PhrabitOfflineLab.app"
             app.mkdir()
             (app / "Info.plist").write_bytes(plistlib.dumps(self.info))
-            cases = app / "Cases.json"
-            cases.write_bytes((lab.LAB / "Cases.json").read_bytes())
+            resources = ("Cases.json", "QualityChecks.json", "Quality.js")
+            for name in resources:
+                (app / name).write_bytes((lab.LAB / name).read_bytes())
             executable = app / lab.APP
             for extra in (b"AVAudioRecorder", b"SpeechTranscriber", b"WKWebView", b"ASAuthorizationAppleID", b"URLSession"):
                 executable.write_bytes(b"Translation.framework" + extra)
@@ -152,9 +153,16 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(lab.PilotError):
                 lab.inspect_app(app, "4.1")
             (app / "PlugIns").rmdir()
-            cases.write_text("[]")
-            with self.assertRaises(lab.PilotError):
-                lab.inspect_app(app, "4.1")
+            for name in resources:
+                with self.subTest(resource=name):
+                    resource = app / name
+                    resource.write_text("[]")
+                    with self.assertRaises(lab.PilotError):
+                        lab.inspect_app(app, "4.1")
+                    resource.unlink()
+                    with self.assertRaises(lab.PilotError):
+                        lab.inspect_app(app, "4.1")
+                    resource.write_bytes((lab.LAB / name).read_bytes())
 
     def test_upload_requires_the_check_for_this_commit_and_cleanup_is_scoped(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(lab.sys, "platform", "darwin"), \

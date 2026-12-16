@@ -35,8 +35,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
-          xcrun swiftc -parse-as-library LabCore.swift LabChecks.swift -o "$RUNNER_TEMP/offline-checks"
+          xcrun swiftc -parse-as-library LabCore.swift LabQuality.swift LabChecks.swift -o "$RUNNER_TEMP/offline-checks"
           "$RUNNER_TEMP/offline-checks"
+      - name: Check the fixed-text iPhone variant without microphone or signing
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
+            -target arm64-apple-ios27.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -D PHRABIT_FIXED_LAB LabApp.swift LabCore.swift LabModel.swift LabQuality.swift LabSpeech.swift
       - name: Build isolated iPhone target without signing or launch
         run: |
           set -euo pipefail
@@ -50,8 +56,10 @@ jobs:
           test ! -e "$app/_CodeSignature"
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/PlugIns"
-          test -f "$app/Cases.json"
-          cmp Cases.json "$app/Cases.json"
+          for resource in Cases.json QualityChecks.json Quality.js; do
+            test -f "$app/$resource" && test ! -L "$app/$resource" || exit 1
+            cmp "$resource" "$app/$resource"
+          done
           test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = "com.phrabit.offlinelab"
           for key in UIBackgroundModes CFBundleURLTypes NSAppTransportSecurity; do
             if plutil -extract "$key" json -o /dev/null "$app/Info.plist" 2>/dev/null; then exit 1; fi

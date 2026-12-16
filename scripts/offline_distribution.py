@@ -66,7 +66,10 @@ def check_entitlements(values, team):
 
 def inspect_app(app, version, team=None):
     check_info(plistlib.loads((app / "Info.plist").read_bytes()), version)
-    require((app / "Cases.json").read_bytes() == (LAB / "Cases.json").read_bytes(), "fixed examples")
+    for name in ("Cases.json", "QualityChecks.json", "Quality.js"):
+        resource = app / name
+        require(resource.is_file() and not resource.is_symlink()
+                and resource.read_bytes() == (LAB / name).read_bytes(), "fixed resources")
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
     binary = (app / APP).read_bytes()
     forbidden = (b"AVAudioRecorder", b"AVAudioApplication", b"SpeechTranscriber", b"WKWebView", b"ASWebAuthentication",

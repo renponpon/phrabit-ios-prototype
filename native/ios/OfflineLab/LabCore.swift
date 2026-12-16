@@ -77,7 +77,8 @@ struct LabReading: Codable {
     let pinyinMs: Double?
     let text: String?
     let reading: String?
-
+    var decision: LabDecision? = nil
+    var reviewMs: Double? = nil
 
     static let probes = [
         ("我得等下一班车。", 1, "děi"), ("我只想换一张票。", 1, "zhǐ"),
@@ -114,13 +115,15 @@ struct LabReport: Codable {
     let sources: [String]
     let diagnostic: [String?]
     let rows: [LabReading]
+    let scores: [LabPronunciation]?
 
-    init(cases: [LabCase], rows: [LabReading]) {
-        schema = "phrabit-offline-2"
+    init(cases: [LabCase], rows: [LabReading], scores: [LabPronunciation]? = nil) {
+        schema = scores == nil ? "phrabit-offline-2" : "phrabit-offline-quality-1"
         pathState = "unsatisfied"
         sources = cases.map(\.source)
-        diagnostic = LabReading.sampleReadings()
+        diagnostic = scores?.prefix(LabReading.probes.count).map(\.raw) ?? LabReading.sampleReadings()
         self.rows = rows
+        self.scores = scores
     }
 
     func common(_ mode: LabMode, cases: [LabCase]) -> [Double] {

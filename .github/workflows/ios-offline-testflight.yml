@@ -45,7 +45,7 @@ jobs:
           python3 -B scripts/test_offline_distribution.py
           node --test scripts/offline-owner.test.mjs
           cd native/ios/OfflineLab
-          xcrun swiftc -parse-as-library LabCore.swift LabChecks.swift -o "$RUNNER_TEMP/offline-checks"
+          xcrun swiftc -parse-as-library LabCore.swift LabQuality.swift LabChecks.swift -o "$RUNNER_TEMP/offline-checks"
           "$RUNNER_TEMP/offline-checks"
       - name: Build the fixed-text pilot and the original comparison without signing
         run: |
