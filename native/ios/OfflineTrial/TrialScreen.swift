@@ -231,8 +231,8 @@ private struct TrialHome: View {
                 if phase != .idle { editing = false }
                 if phase == .idle && model.answer != nil && model.message.isEmpty { proxy.scrollTo("result", anchor: .top) }
             }
-            .onChange(of: model.example) { _, selected in
-                if selected != nil { proxy.scrollTo("result", anchor: .top) }
+            .onChange(of: model.answer?.source) { _, source in
+                if source != nil && model.idle { proxy.scrollTo("result", anchor: .top) }
             }
         }
     }
@@ -272,9 +272,9 @@ private struct TrialHome: View {
             HStack(spacing: 0) {
                 if model.idle {
                     action("例文", "text.bubble") { editing = false; model.presented = .examples }
-                    action("翻訳", "paperplane") { model.submit() }
+                    action("翻訳", "paperplane") { editing = false; model.submit() }
                         .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    action("音声", "mic") { model.beginVoice() }
+                    action("音声", "mic") { editing = false; model.beginVoice() }
                 } else {
                     action("キャンセル", "xmark") { model.cancel() }
                     if model.phase == .recording {
@@ -322,23 +322,23 @@ struct TrialResult: View {
                     Text("読みを確かめられないため、ピンインは表示・保存しません。").font(.footnote)
                 }
             }
-            if answer.requiresChoice {
+            if answer.requiresChoice && answer.confirmed {
+                Button("意味を選び直す") { model.reconsider() }
+                    .font(.subheadline).frame(minHeight: 44)
+            } else if answer.requiresChoice {
                 Text(answer.decision.prompt ?? "使う表現の意味を確認してください。")
-                    .font(.subheadline.bold()).foregroundStyle(.yellow)
+                    .font(.subheadline.bold())
                 if answer.originalAllowed {
                     candidate(0, label: "元の訳を確認して使う", text: answer.original)
-                } else if !answer.confirmed {
-                    Text(answer.decision.options.isEmpty ? "元の訳は使わず、日本語を言い換えてください。" :
-                        "元の訳は使わず、意味が合う場合だけ次の候補を選んでください。").font(.footnote)
                 }
                 ForEach(answer.decision.options.indices, id: \.self) { index in
                     let item = answer.decision.options[index]
-                    candidate(index + 1, label: item.label, text: item.text)
+                    candidate(index + 1, label: item.label, text: model.checkOnly ? item.text : nil)
                 }
                 Button(model.checkOnly ? "表示を消す" : "日本語を言い換える", action: rephrase)
                     .font(.subheadline).frame(minHeight: 44)
             }
-            if !model.checkOnly {
+            if !model.checkOnly && answer.confirmed {
                 if let note = model.example?.note {
                     Text(note.usage).font(.subheadline).foregroundStyle(Color.mist)
                     if let reply = note.reply, let japanese = note.replyJapanese {
@@ -347,7 +347,7 @@ struct TrialResult: View {
                 }
                 Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
                     .buttonStyle(TrialButton(primary: true))
-                    .disabled(!answer.confirmed || model.isSaved || model.deck == nil)
+                    .disabled(model.isSaved || model.deck == nil)
             }
             if model.checkOnly { Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
@@ -358,13 +358,13 @@ struct TrialResult: View {
         if model.checkOnly { Text(value) } else { Text(value).textSelection(.enabled) }
     }
 
-    private func candidate(_ index: Int, label: String, text: String) -> some View {
+    private func candidate(_ index: Int, label: String, text: String?) -> some View {
         Button { model.choose(index) } label: {
             HStack {
                 Image(systemName: answer.selected == index ? "checkmark.circle.fill" : "circle")
                 VStack(alignment: .leading, spacing: 5) {
                     Text(label).font(.subheadline.bold())
-                    Text(text).font(.subheadline)
+                    if let text { Text(text).font(.subheadline) }
                 }.multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }.padding(12).background(Color.ink.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))

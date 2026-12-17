@@ -49,6 +49,26 @@ private final class TrialFakeTranslator: TrialTranslation {
     }
 }
 
+@MainActor
+private final class TrialFakeService: TrialTextService {
+    enum Mode { case success, failure, unrelated, delayed }
+    var mode: Mode = .success
+    var access = TrialTextAccess(textConsent: true, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
+    var requests: [TrialTextRequest] = []
+    var cancelled = false
+
+    func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
+        requests.append(request)
+        if mode == .failure { throw TrialIssue.unavailable }
+        if mode == .delayed {
+            defer { cancelled = Task.isCancelled }
+            try await Task.sleep(for: .seconds(30))
+        }
+        return TrialTextResult(requestId: mode == .unrelated ? "wrong" : request.requestId,
+                               text: "你好！", reading: "nǐ hǎo")
+    }
+}
+
 @main
 @MainActor
 struct TrialChecks {
@@ -198,6 +218,78 @@ struct TrialChecks {
         precondition(settings.string(forKey: "OfflineTrial.target") == previousTarget)
     }
 
+    private static func checkRouting(resources: URL, directory: URL, settings: UserDefaults) async throws {
+        let service = TrialFakeService()
+        let apple = TrialFakeTranslator()
+        let mic = TrialFakeVoice()
+        let session = TrialSession(directory: directory, resources: resources, translator: apple,
+                                   speech: mic, settings: settings, textService: service)
+        session.scene(.active)
+        try await eventually { !session.readingDeck }
+        session.changeLanguage(.zh)
+        apple.installed = false
+        session.edit("お箸をもう１膳いただけますか？")
+        session.submit()
+        try await eventually { session.idle }
+        precondition(session.answer?.confirmed == true && session.answer?.text == "可以再给我一双筷子吗？")
+        precondition(session.answer?.reading == "kě yǐ zài gěi wǒ yì shuāng kuài zi ma")
+        session.save()
+        precondition(session.deck?.cards.first?.phrase.note.confidence == .matched)
+        mic.transcript = "今日は遠慮しておきます。"
+        session.beginVoice()
+        try await eventually { session.phase == .recording }
+        session.finishVoice()
+        try await eventually { session.idle }
+        precondition(session.answer?.text == "今天我就不了，谢谢。" && session.answer?.confirmed == true)
+        session.save()
+        let saved = try TrialDeck.read(directory: directory)
+        precondition(saved.cards.count == 2 && saved.cards.first?.phrase.reading == "jīn tiān wǒ jiù bù le xiè xie")
+        session.edit("結構です。")
+        session.submit()
+        try await eventually { session.idle }
+        session.choose(0)
+        session.save()
+        precondition(session.answer?.confirmed == false && session.deck?.cards.count == 2)
+        session.choose(1)
+        precondition(session.answer?.text == "不用了，谢谢。")
+        session.reconsider()
+        precondition(session.answer?.confirmed == false)
+        session.choose(2)
+        precondition(session.answer?.text == "这样就可以了。")
+        precondition(service.requests.isEmpty && apple.inputs.isEmpty)
+
+        apple.installed = true
+        apple.output = "您好！"
+        session.edit("こんにちは")
+        let allowed = service.access
+        for missing in 0..<5 {
+            service.access = TrialTextAccess(textConsent: missing != 0, deviceVerified: missing != 1,
+                                           regionAllowed: missing != 2, ageAllowed: missing != 3, connected: missing != 4)
+            session.submit()
+            try await eventually { session.idle }
+            precondition(session.answer?.text == apple.output && service.requests.isEmpty)
+        }
+        service.access = allowed
+        session.submit()
+        try await eventually { session.idle }
+        precondition(session.answer?.text == "你好！" && session.answer?.reading == "nǐ hǎo")
+        precondition(service.requests.count == 1 && apple.inputs.count == 5)
+        for mode in [TrialFakeService.Mode.unrelated, .failure] {
+            service.mode = mode
+            session.submit()
+            try await eventually { session.idle }
+            precondition(session.answer?.text == apple.output)
+        }
+        service.mode = .delayed
+        session.submit()
+        try await eventually { service.requests.count == 4 }
+        session.cancel()
+        try await eventually { service.cancelled }
+        precondition(session.answer == nil && apple.inputs.count == 7)
+        precondition(Set(service.requests.map(\.requestId)).count == 4)
+        precondition(service.requests.allSatisfy { $0.text == "こんにちは" && $0.language == "zh" })
+    }
+
     static func main() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -226,6 +318,7 @@ struct TrialChecks {
         unsafe.choose(1)
         precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
+        try await checkRouting(resources: resources, directory: root.appendingPathComponent("Router"), settings: settings)
         try await checkMeasurement(rules, resources: resources, directory: directory, settings: settings)
         precondition(!manager.fileExists(atPath: directory.path))
         @MainActor func newSession() -> TrialSession {

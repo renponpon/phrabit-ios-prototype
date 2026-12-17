@@ -7,6 +7,58 @@ const moduleFrom = name => runInNewContext(readFileSync(new URL("../native/ios/"
 const rules = moduleFrom("OfflineTrial/Meaning")(moduleFrom("OfflineLab/Quality"));
 const lessons = moduleFrom("OfflineTrial/StudyNotes");
 const review = (source, text, raw = "", language = "zh") => JSON.parse(rules.review(source, language, text, raw));
+const resolve = (source, language = "zh") => JSON.parse(rules.resolve(source, language));
+
+test("clear requests never show a misleading translation or need confirmation", () => {
+  for (const [source, chinese, traditional, english, reading] of [
+    ["お箸をもう１膳いただけますか？", "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？",
+      "Could I have another pair of chopsticks?", "kě yǐ zài gěi wǒ yì shuāng kuài zi ma"],
+    ["今日は遠慮しておきます。", "今天我就不了，谢谢。", "今天我就不了，謝謝。",
+      "I'll pass today, thanks.", "jīn tiān wǒ jiù bù le xiè xie"]
+  ]) {
+    for (const [language, expected] of [["zh", chinese], ["traditional", traditional], ["en", english]]) {
+      const {direct, intent} = resolve(source, language);
+      assert.equal(intent, undefined);
+      assert.equal(direct.text, expected);
+      assert.equal(direct.reading, language === "en" ? null : reading);
+      assert.equal(JSON.parse(lessons.explain(source, language, direct.text)).confidence, "matched");
+    }
+  }
+  for (const variant of ["箸もう一膳ください", "お箸をもう 1 膳、お願いします。", "お箸をもう一膳もらえますか?"]) {
+    assert.match(resolve(variant).direct.text, /一双筷子/u);
+  }
+  for (const variant of ["今日は、遠慮しますね", "今日は遠慮させていただきます。", "今回は遠慮しておきます"]) {
+    assert.match(resolve(variant).direct.text, /我就不了/u);
+  }
+  for (const other of ["お箸をもう一本ください", "お箸をもう二膳ください", "お箸を一膳返しました。",
+    "今日は遠慮なくいただきます", "今日は遠慮しますか？", "今日は遠慮しておきます？", "撮影はご遠慮ください",
+    "今日は遠慮しておきます。明日なら行けます。", "大丈夫ですか？", "それで大丈夫です。", "明日何時に起きればいい？"]) {
+    assert.deepEqual(resolve(other), {});
+  }
+  assert.equal(review("今回は参加を遠慮しておきます。", "这次我就不客气了。").topic, "unsafe");
+  assert.equal(resolve("この制服、袖だけ少し短くできますか？").direct.text,
+    "这件制服，可以只把袖子改短一点吗？");
+  assert.equal(resolve("このシャツの袖だけを少し短くできますか？", "traditional").direct.text,
+    "這件襯衫，可以只把袖子改短一點嗎？");
+  assert.deepEqual(resolve("この制服、袖だけしか短くできませんか？"), {});
+});
+
+test("only Japanese intent options are needed for ambiguous replies", () => {
+  for (const source of ["結構です。", "大丈夫です"]) {
+    for (const language of ["en", "zh", "traditional"]) {
+      const {direct, intent} = resolve(source, language);
+      assert.equal(direct, undefined);
+      assert.equal(intent.topic, "intent");
+      assert.equal(intent.options.length, source.startsWith("大丈夫") ? 3 : 2);
+      for (const choice of intent.options) {
+        assert.match(choice.label, /[ぁ-ん]/u);
+        if (language === "en") assert.equal(choice.reading, null);
+        else assert.equal(choice.reading.split(" ").length, choice.text.match(/\p{Script=Han}/gu).length);
+      }
+    }
+  }
+  assert.equal(resolve("大丈夫です", "traditional").intent.options[1].text, "這樣就可以了。");
+});
 
 test("reject a misleading quantity, viewpoint, speaker, place or refusal before saving", () => {
   for (const [source, bad, marker] of [
@@ -19,6 +71,7 @@ test("reject a misleading quantity, viewpoint, speaker, place or refusal before 
     const result = review(source, bad, "", "traditional");
     assert.equal(result.topic, "unsafe");
     const [choice] = result.options;
+    assert.deepEqual(resolve(source, "traditional").direct, choice);
     assert(choice.text.includes(marker));
     assert.equal(choice.reading.split(" ").length, choice.text.match(/\p{Script=Han}/gu).length);
     assert.notEqual(review(source, choice.text, "", "traditional").topic, "unsafe");
@@ -31,6 +84,18 @@ test("reject a misleading quantity, viewpoint, speaker, place or refusal before 
 
 test("readings honor context, reject ambiguous digit and token alignment", () => {
   const read = (text, raw) => review("確認", text, raw).reading.text;
+  assert.equal(read("房卡还了", "fáng kǎ hái le"), "fáng kǎ huán le");
+  assert.equal(read("要還給誰", "yào hái gěi shéi"), "yào huán gěi shéi");
+  assert.equal(read("还借着", "huán jiè zhe"), "hái jiè zhe");
+  assert.equal(read("我也得早起", "wǒ yě de zǎo qǐ"), "wǒ yě děi zǎo qǐ");
+  assert.equal(read("現在得跑去才來得及", "xiàn zài dé pǎo qù cái lái dé jí"), "xiàn zài děi pǎo qù cái lái de jí");
+  assert.equal(read("講解得太快", "jiǎng jiě dé tài kuài"), "jiǎng jiě de tài kuài");
+  assert.equal(read("弹得很好", "tán dé hěn hǎo"), "tán de hěn hǎo");
+  assert.equal(read("白天比去年长", "bái tiān bǐ qù nián zhǎng"), "bái tiān bǐ qù nián cháng");
+  assert.equal(read("获得奖品", "huò dé jiǎng pǐn"), "huò dé jiǎng pǐn");
+  assert.equal(read("校长", "xiào zhǎng"), "xiào zhǎng");
+  assert.equal(review("一人分だけ辛くしないでください。", "请只把一人份做成不辣的。").topic, null);
+  assert.ok(review("一人分だけ辛くしないでください。", "请把每人份都做成不辣的。").topic);
   assert.equal(read("对不起", "duì bù qǐ"), "duì bu qǐ");
   assert.equal(read("院子", "yuàn zǐ"), "yuàn zi");
   assert.equal(read("抽屜", "chōu tì"), "chōu ti");

@@ -12,7 +12,7 @@
     亲: "親", 从: "從", 带: "帶", 载: "載", 师: "師", 楼: "樓", 单: "單", 开: "開",
     达: "達", 离: "離", 发: "發", 进: "進", 电: "電", 东: "東", 台: "臺",
     动: "動", 艺: "藝", 码: "碼", 头: "頭", 儿: "兒", 双: "雙", 导: "導",
-    览: "覽", 见: "見", 岛: "島", 桥: "橋", 数: "數", 么: "麼"
+    览: "覽", 见: "見", 岛: "島", 桥: "橋", 数: "數", 么: "麼", 议: "議", 喷: "噴", 样: "樣"
   };
   const simplified = Object.fromEntries(Object.entries(traditional).map(([plain, variant]) => [variant, plain]));
   const clear = { topic: null, prompt: null, options: [] };
@@ -103,6 +103,8 @@
   }
 
   function amount(phrase, text, english, offer, previous) {
+    if (!english && /^1人分だけ辛くしないでください$/u.test(phrase) &&
+        /^请?只把[一1]人份做成不辣的[。！!]?$/u.test(text)) return clear;
     const use = ticketUse(phrase, text, english, offer);
     if (use) return use;
     const parts = contrast(text, english);
@@ -594,48 +596,103 @@
     return null;
   }
 
-  function concreteRisk(phrase, text, english, offer) {
-    if (english) return;
+  function directPhrase(phrase, language, offer) {
+    if (/^お?箸を?もう[一1]膳(?:いただけますか|もらえますか|お願いします|ください)\??$/u.test(phrase)) {
+      return offer("もう一膳お願いする", "Could I have another pair of chopsticks?",
+        "可以再给我一双筷子吗？", "kě yǐ zài gěi wǒ yì shuāng kuài zi ma");
+    }
+    const decline = /^(今日|今回|今夜)は遠慮(?:し(?:ておき)?ます|させていただきます)ね?$/u.exec(phrase);
+    if (decline) {
+      const [when, chinese, sound] = {
+        今日: ["today", "今天", "jīn tiān"],
+        今回: ["this time", "这次", "zhè cì"],
+        今夜: ["tonight", "今晚", "jīn wǎn"]
+      }[decline[1]];
+      return offer("自分が断る", "I'll pass " + when + ", thanks.",
+        chinese + "我就不了，谢谢。", sound + " wǒ jiù bù le xiè xie");
+    }
+    if (language === "en") return;
+    const alteration = /^この(制服|シャツ|ジャケット)(?:の|は)?袖だけ(?:を)?少し短くできますか\??$/u.exec(phrase);
+    if (alteration) {
+      const [item, sound] = {
+        制服: ["制服", "zhì fú"],
+        シャツ: [language === "zh" ? "衬衫" : "襯衫", "chèn shān"],
+        ジャケット: ["外套", "wài tào"]
+      }[alteration[1]];
+      return offer("袖だけを短くする", "", "这件" + item + "，可以只把袖子改短一点吗？",
+        "zhè jiàn " + sound + " kě yǐ zhǐ bǎ xiù zi gǎi duǎn yì diǎn ma");
+    }
+    const board = /^黒板の下から([一二三四五六七八九1-9])行目が(?:よく)?見えません$/u.exec(phrase);
+    if (board) {
+      const digits = "一二三四五六七八九";
+      const index = Number(board[1]) ? Number(board[1]) - 1 : digits.indexOf(board[1]);
+      const spoken = ["yī","èr","sān","sì","wǔ","liù","qī","bā","jiǔ"][index];
+      return offer("下から" + (index + 1) + "行目が見えない", "", "我看不清黑板上倒数第" + digits[index] + "行的字。",
+        "wǒ kàn bù qīng hēi bǎn shàng dào shǔ dì " + spoken + " háng de zì");
+    }
+    if (/^明日は?何時に起こせばいい(?:ですか)?\??$/u.test(phrase)) {
+      return offer("明日、相手を起こす時間を聞く", "", "明天我几点叫你起床？", "míng tiān wǒ jǐ diǎn jiào nǐ qǐ chuáng");
+    }
+    if (/^マカオ半島からタイパ(?:へ|に|まで)は?どの橋を渡るの\??$/u.test(phrase)) {
+      return offer("半島からタイパへ渡る橋を聞く", "", "从澳门半岛去氹仔要过哪座桥？",
+        "cóng ào mén bàn dǎo qù dàng zǎi yào guò nǎ zuò qiáo");
+    }
+    if (/^セナド広場の噴水の前で少し休もうよ$/u.test(phrase)) {
+      return offer("噴水の前で休む", "", "我们在议事亭前地的喷泉前休息一下吧。",
+        "wǒ men zài yì shì tíng qián dì de pēn quán qián xiū xi yí xià ba");
+    }
+    if (/^ガイドツアーは遠慮しておきます。?自分のペースで見たいので$/u.test(phrase)) {
+      return offer("参加を断り、自分で見て回る", "", "谢谢，我不参加导览了，想自己慢慢看。",
+        "xiè xie wǒ bù cān jiā dǎo lǎn le xiǎng zì jǐ màn màn kàn");
+    }
+  }
+
+  function resolve(source, language) {
+    const phrase = source.normalize("NFKC").replace(/[\s、,]/gu, "").replace(/[。.!]$/u, "");
+    const offer = choices(language);
+    if (phrase === "結構です" || phrase === "大丈夫です") {
+      const options = [
+        offer("申し出を断る", "No, thanks.", "不用了，谢谢。", "bú yòng le xiè xie"),
+        offer("それで問題ないと伝える", "That works for me.", "这样就可以了。", "zhè yàng jiù kě yǐ le")
+      ];
+      if (phrase === "大丈夫です") options.push(offer("自分は無事だと伝える", "I'm OK.", "我没事。", "wǒ méi shì"));
+      return JSON.stringify({ intent: { topic: "intent", prompt: "どの意味で伝えますか？", options } });
+    }
+    return JSON.stringify({ direct: directPhrase(phrase, language, offer) });
+  }
+
+  function concreteRisk(phrase, text, language, offer) {
+    if (language === "en") return;
     const trimmed = phrase.replace(/[?？]$/u, "");
+    const suggestion = () => directPhrase(trimmed, language, offer);
+    if (/遠慮(?:し(?:ておき)?ます|させていただきます)/u.test(trimmed) && /不客气|不再客气/u.test(text)) {
+      return ask("unsafe", "断る意味が逆になりそうです。", suggestion());
+    }
     if (/(?:お?箸)(?:を|は)?(?:もう)?[一1]膳/u.test(trimmed) &&
         !/(?:一|1)[双对對]筷子/u.test(text)) {
-      const request = /^お?箸をもう[一1]膳(?:いただけますか|お願いします|ください)$/u.test(trimmed);
-      return ask("unsafe", "お箸の「一膳」は、一本ではなく二本で一組です。", request ?
-        offer("もう一膳お願いする", "", "可以再给我一双筷子吗？", "kě yǐ zài gěi wǒ yī shuāng kuài zi ma") : null);
+      return ask("unsafe", "お箸の数を確認してください。", suggestion());
     }
     const line = /下から([一二三四五六七八九1-9])行目/u.exec(trimmed);
     if (line) {
       const digits = "一二三四五六七八九";
       const ordinal = Number(line[1]) || digits.indexOf(line[1]) + 1;
       const number = digits[ordinal - 1];
-      const spoken = ["yī","èr","sān","sì","wǔ","liù","qī","bā","jiǔ"][ordinal - 1];
       if (!new RegExp("(?:倒数第?|从下(?:面)?往上数第?)[" + ordinal + number + "]行", "u").test(text)) {
-        const board = /^黒板の下から.行目が(?:よく)?見えません$/u.test(trimmed);
-        return ask("unsafe", "見る場所ではなく、下から数えた行ですか？", board ?
-          offer("下から" + ordinal + "行目が見えない", "", "我看不清黑板上倒数第" + number + "行的字。",
-            "wǒ kàn bù qīng hēi bǎn shàng dào shǔ dì " + spoken + " háng de zì") : null);
+        return ask("unsafe", "下から数えた行ですか？", suggestion());
       }
     }
     if (/(?:何時|なんじ)に起こせば/u.test(trimmed) && !/(?:叫醒|叫.{1,6}起床|喊.{1,6}起床)/u.test(text)) {
-      const tomorrow = /^明日(?:は)?何時に起こせばいい(?:ですか)?$/u.test(trimmed);
-      return ask("unsafe", "自分が起きる時刻ではなく、相手を起こす時刻ですか？", tomorrow ?
-        offer("明日、相手を起こす時間を聞く", "", "明天我几点叫你起床？", "míng tiān wǒ jǐ diǎn jiào nǐ qǐ chuáng") : null);
+      return ask("unsafe", "相手を起こす時刻ですか？", suggestion());
     }
     if (/マカオ半島からタイパ(?:へ|に|まで)/u.test(trimmed) && !/澳门半岛.*[氹凼]仔/u.test(text.replace(/島/gu, "岛"))) {
-      const bridge = /^マカオ半島からタイパ(?:へ|に|まで)は?どの橋を渡るの$/u.test(trimmed);
-      return ask("unsafe", "出発地はマカオ半島、目的地はタイパ（氹仔）ですか？", bridge ?
-        offer("半島からタイパへ渡る橋を聞く", "", "从澳门半岛去氹仔要过哪座桥？",
-          "cóng ào mén bàn dǎo qù dàng zǎi yào guò nǎ zuò qiáo") : null);
+      return ask("unsafe", "マカオ半島からタイパに向かいますか？", suggestion());
     }
     if (/セナド広場/u.test(trimmed) && !/議事亭前地|议事亭前地/u.test(text)) {
       return ask("unsafe", "セナド広場の現地表記は「議事亭前地」です。地名を確認して言い換えてください。");
     }
     if (/ガイドツアー[はを](?:遠慮|辞退|お断り)/u.test(trimmed) &&
         !/(?:不参加|不想参加|不需要导|不用导|谢绝)/u.test(text)) {
-      const solo = /^ガイドツアーは遠慮しておきます。?自分のペースで見たいので$/u.test(trimmed);
-      return ask("unsafe", "ガイドの同行を禁じるのではなく、自分が参加しないという意味ですか？", solo ?
-        offer("参加を断り、自分で見て回る", "", "谢谢，我不参加导览了，想自己慢慢看。",
-          "xiè xie wǒ bù cān jiā dǎo lǎn le xiǎng zì jǐ màn màn kàn") : null);
+      return ask("unsafe", "自分が参加しないという意味ですか？", suggestion());
     }
   }
 
@@ -648,7 +705,7 @@
       .replace(/ひとり/gu, "1人").replace(/ふたり/gu, "2人").replace(/ひとつ/gu, "1つ").replace(/ふたつ/gu, "2つ")
       .replace(/[一二三四五六七八九](?=[人個つ枚皿本回駅])/gu, digit => String("一二三四五六七八九".indexOf(digit) + 1));
     const offer = choices(language);
-    const risk = concreteRisk(phrase, text, english, offer);
+    const risk = concreteRisk(phrase, text, language, offer);
     if (risk) return risk;
     const number = previous.topic === "amount" ||
       /(?:\d[人名]|各自|全員|各人|全体|1組)/u.test(phrase) && /(?:ずつ|づつ|につき|あたり|当たり|\d(?:回|本|枚|皿|個|つ))/u.test(phrase);
@@ -696,6 +753,14 @@
     if (han === "不" && /[对對]$/u.test(before) && after.startsWith("起") &&
         matchesFromPrevious("duì", "bù", "qǐ")) return "bu";
     if (/[还還]/u.test(han) && /已[经經]$/u.test(before) && /^了(?:[吗嗎吧]?|没有|沒有)$/u.test(after)) return "huán";
+    if (/[还還]/u.test(han)) {
+      if (/(?:外套|雨[伞傘]|[书書]|[钥鑰]匙|[门門]卡|房卡|卡片)$/u.test(before) &&
+          /^了[吗嗎]?$/u.test(after)) return "huán";
+      if (/要$/u.test(before) && /^[给給][谁誰][呢啊]?$/u.test(after)) return "huán";
+      if (!/[归歸交返退奉偿償]$/u.test(before) && /^借[着著]/u.test(after)) return "hái";
+    }
+    if (/[长長]/u.test(han) && /(?:白天|夜晚|晚上|[时時][间間])比(?:去年|昨天|前天|以前|之前)$/u.test(before) &&
+        /^(?:了|一些|一点|一點)?$/u.test(after)) return "cháng";
     if (han === "数" || han === "數") {
       if (/倒$/u.test(before) && /^第/u.test(after)) return "shǔ";
       if (/[从從][前后後左右上下](?:[边邊面端])?(?:(?:向|往)[前后後左右上下])?$/u.test(before) &&
@@ -732,6 +797,9 @@
       if (/(?:去|来|來|吃|做|受|办|辦)不了$/u.test(before) && !after) return "le";
     }
     if (han === "得") {
+      if (/[来來]$/u.test(before) && after.startsWith("及")) return "de";
+      if (/(?:[讲講]解|[弹彈]|演奏)$/u.test(before) && /^(?:非常|很|太|真|比[较較])/u.test(after)) return "de";
+      if (/(?:也|都|[现現]在|明天|今天|我|你|他|她)$/u.test(before) && /^(?:早起|跑去|跑到)/u.test(after)) return "děi";
       if (/[忙累好冷热熱快慢疼痛高兴興怕急美]$/u.test(before) && /^不得了/u.test(after)) return "de";
       if (/[写寫说說讲講看听聽做画畫跑走玩吃睡读讀唱打学學过過练練跳翻译譯]$/u.test(before) &&
           /^(?:挺|相[当當]|特[别別]|真|太|好|比[较較]|清楚|明白|懂|[对對]|流利|漂亮|很|多|更|不[错錯好])/u.test(after)) return "de";
@@ -982,5 +1050,5 @@
     return JSON.stringify({ ...decision, reading: pinyin(source, language, target, rawReading, reading) });
   }
 
-  return Object.freeze({ review });
+  return Object.freeze({ review, resolve });
 })

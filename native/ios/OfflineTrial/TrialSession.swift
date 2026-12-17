@@ -26,6 +26,34 @@ protocol TrialTranslation {
     func reset()
 }
 
+struct TrialTextRequest: Encodable, Sendable {
+    let requestId = UUID().uuidString.lowercased()
+    let text: String
+    let language: String
+}
+
+struct TrialTextResult: Decodable, Sendable {
+    let requestId: String
+    let text: String
+    let reading: String?
+}
+
+struct TrialTextAccess: Equatable {
+    let textConsent: Bool
+    let deviceVerified: Bool
+    let regionAllowed: Bool
+    let ageAllowed: Bool
+    let connected: Bool
+
+    var permitted: Bool { textConsent && deviceVerified && regionAllowed && ageAllowed && connected }
+}
+
+@MainActor
+protocol TrialTextService: AnyObject {
+    var access: TrialTextAccess { get }
+    func translate(_ request: TrialTextRequest) async throws -> TrialTextResult
+}
+
 @MainActor
 enum TrialLaunch {
     static let optIn = "OfflineTrial.allowQuickCapture"
@@ -95,6 +123,7 @@ final class TrialSession: ObservableObject {
                               record: (TrialVoiceScore) -> Void)?
     private let directory: URL
     private let translator: any TrialTranslation
+    private let textService: (any TrialTextService)?
     private let speech: any TrialVoiceInput
     private let settings: UserDefaults
     private let resources: URL?
@@ -145,10 +174,11 @@ final class TrialSession: ObservableObject {
     #endif
 
     init(directory: URL, resources: URL?, translator: any TrialTranslation, speech: any TrialVoiceInput,
-         settings: UserDefaults, checkOnly: Bool = false) {
+         settings: UserDefaults, checkOnly: Bool = false, textService: (any TrialTextService)? = nil) {
         self.checkOnly = checkOnly
         self.directory = directory
         self.translator = translator
+        self.textService = checkOnly ? nil : textService
         self.speech = speech
         self.settings = settings
         self.resources = resources
@@ -480,15 +510,54 @@ final class TrialSession: ObservableObject {
         return trimmed
     }
 
+    private func onlineAnswer(_ source: String, rules: TrialRules, ticket: UUID) async throws -> TrialAnswer? {
+        guard let textService, textService.access.permitted else { return nil }
+        let request = TrialTextRequest(text: source, language: target.rawValue)
+        do {
+            let result = try await withThrowingTaskGroup(of: TrialTextResult.self) { group in
+                defer { group.cancelAll() }
+                group.addTask { @MainActor in
+                    try Task.checkCancellation()
+                    guard textService.access.permitted else { throw TrialIssue.unavailable }
+                    return try await textService.translate(request)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(6))
+                    throw TrialIssue.timeout
+                }
+                guard let first = try await group.next() else { throw TrialIssue.response }
+                return first
+            }
+            try check(ticket)
+            guard textService.access.permitted, result.requestId == request.requestId,
+                  result.text.utf16.count <= 512, !result.text.contains(where: \.isNewline),
+                  (result.reading?.utf16.count ?? 0) <= 512 else { return nil }
+            let answer = try rules.review(source, language: request.language, translation: result.text,
+                                          suppliedReading: result.reading)
+            return answer.confirmed ? answer : nil
+        } catch {
+            try check(ticket)
+            return nil
+        }
+    }
+
     private func translate(_ source: String, ticket: UUID, stopped: ContinuousClock.Instant?, automatic: Bool = false) async throws {
         phase = .translating
         warming?.cancel()
         warming = nil
         let began = ContinuousClock.now
-        let result = try await translator.translate(source, target: target)
-        try check(ticket)
         guard let rules else { throw TrialIssue.rules }
-        let reviewed = try rules.review(source, language: target.rawValue, translation: result)
+        let reviewed: TrialAnswer
+        if !checkOnly, let local = try rules.localAnswer(source, language: target.rawValue) {
+            reviewed = local
+        } else if let online = try await onlineAnswer(source, rules: rules, ticket: ticket) {
+            reviewed = online
+        } else {
+            try check(ticket)
+            let result = try await translator.translate(source, target: target)
+            try check(ticket)
+            reviewed = try rules.review(source, language: target.rawValue, translation: result)
+        }
         try check(ticket)
         let end = ContinuousClock.now
         let translation = "翻訳・判定 \(elapsed(began, end)) ms"
@@ -515,6 +584,13 @@ final class TrialSession: ObservableObject {
     func choose(_ index: Int) {
         guard idle else { return }
         answer?.choose(index)
+        message = ""
+    }
+
+    func reconsider() {
+        guard idle, answer?.requiresChoice == true else { return }
+        stopPlayback()
+        answer?.reconsider()
         message = ""
     }
 

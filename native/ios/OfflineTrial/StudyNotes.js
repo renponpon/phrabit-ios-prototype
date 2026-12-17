@@ -83,6 +83,14 @@
     "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？", "kě yǐ zài gěi wǒ yì shuāng kuài zi ma",
     "箸は二本で一膳です。追加で一組お願いするときの言い方です。",
     ["Of course. I'll bring them over.", "好的，我这就拿来。", "好的，我這就拿來。", "はい、すぐお持ちします。"]);
+  for (const [prefix, when, simplified, traditional] of [
+    ["今日", "today", "今天", "今天"], ["今回", "this time", "这次", "這次"], ["今夜", "tonight", "今晚", "今晚"]
+  ]) {
+    add(expand("します|しておきます|させていただきます", [prefix + "は遠慮～", prefix + "は遠慮～ね"]),
+      "I'll pass " + when + ", thanks.", simplified + "我就不了，谢谢。", traditional + "我就不了，謝謝。",
+      "誘いや申し出をやわらかく断るときの言い方です。",
+      ["OK, maybe next time.", "好，那下次吧。", "好，那下次吧。", "わかりました。また今度ね。"]);
+  }
   prepare("この荷物は夕方まで預かってもらえますか？", "Could you keep this luggage until this evening?",
     "可以帮我保管这件行李到傍晚吗？", "可以幫我保管這件行李到傍晚嗎？", "kě yǐ bāng wǒ bǎo guǎn zhè jiàn xíng li dào bàng wǎn ma",
     "ホテルなどで荷物を預ける際、引き取りの時間も一緒に伝えます。", allow);
@@ -1037,9 +1045,12 @@
     const index = languages.indexOf(language);
     if (index < 0 || typeof source !== "string" || typeof target !== "string" ||
         source.length > 256 || target.length > 512 || /[\u0000-\u001f\u007f]/u.test(source + target)) return none;
-    const phrase = normalize(source);
+    const original = normalize(source);
+    const compact = original.replace(/[\s,]/gu, "");
+    const phrase = /^お?箸を?もう[一1]膳(?:いただけますか|もらえますか|お願いします|ください)\??$/u.test(compact)
+      ? "お箸をもう一膳いただけますか?" : original;
     const translation = normalize(target);
-    const registered = lessons.get(phrase);
+    const registered = lessons.get(phrase) ?? lessons.get(compact);
     if (registered) {
       for (const lesson of registered) {
         if (lesson.targets[index].has(translation)) return describe(index, lesson.usage, lesson.reply);

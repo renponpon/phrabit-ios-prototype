@@ -66,7 +66,7 @@ struct TrialAnswer {
     private(set) var selected: Int?
 
     var requiresChoice: Bool { decision.topic != nil || decision.prompt != nil || !decision.options.isEmpty }
-    var originalAllowed: Bool { !["transport", "route", "unsafe"].contains(decision.topic ?? "") }
+    var originalAllowed: Bool { !["transport", "route", "unsafe", "intent"].contains(decision.topic ?? "") }
     var confirmed: Bool { !requiresChoice || selected != nil }
     var text: String {
         if let selected, selected > 0 { return decision.options[selected - 1].text }
@@ -90,6 +90,10 @@ struct TrialAnswer {
     mutating func choose(_ index: Int) {
         guard requiresChoice && (0...decision.options.count).contains(index), index != 0 || originalAllowed else { return }
         selected = index
+    }
+
+    mutating func reconsider() {
+        selected = nil
     }
 }
 
@@ -135,11 +139,31 @@ final class TrialRules {
         return result
     }
 
-    func review(_ source: String, language: String, translation: String) throws -> TrialAnswer {
+    func localAnswer(_ source: String, language: String) throws -> TrialAnswer? {
+        struct Resolution: Decodable {
+            let direct: LabDecision.Choice?
+            let intent: LabDecision?
+        }
+        guard (1...500).contains(source.utf16.count), ["en", "zh", "traditional"].contains(language) else {
+            throw TrialIssue.input
+        }
+        let result: Resolution = try invoke(meaning, "resolve", [source, language])
+        if let intent = result.intent {
+            guard intent.topic == "intent", intent.options.count >= 2 else { throw TrialIssue.rules }
+            return TrialAnswer(source: source, language: language, original: "", decision: intent)
+        }
+        guard let direct = result.direct else { return nil }
+        guard !direct.text.isEmpty, language == "en" || direct.reading?.isEmpty == false else { throw TrialIssue.rules }
+        let reading = direct.reading.map { LabDecision.Pinyin(text: $0, changes: 0, uncertain: []) }
+        let decision = LabDecision(topic: nil, prompt: nil, options: [], reading: reading)
+        return TrialAnswer(source: source, language: language, original: direct.text, decision: decision)
+    }
+
+    func review(_ source: String, language: String, translation: String, suppliedReading: String? = nil) throws -> TrialAnswer {
         let value = translation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty, source.utf16.count <= 500, !value.isEmpty, value.utf16.count <= 2048,
               ["en", "zh", "traditional"].contains(language) else { throw TrialIssue.response }
-        let reading = language == "en" ? "" : LabReading.mandarin(value) ?? ""
+        let reading = language == "en" ? "" : suppliedReading ?? LabReading.mandarin(value) ?? ""
         let decision: LabDecision = try invoke(meaning, "review", [source, language, value, reading])
         return TrialAnswer(source: source, language: language, original: value, decision: decision,
                            rawReading: reading.isEmpty ? nil : reading)
