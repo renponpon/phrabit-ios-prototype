@@ -55,6 +55,27 @@ struct TrialDeck: Codable, Equatable {
     private(set) var cards: [TrialCard] = []
     private(set) var studyDays = Set<String>()
 
+    private static var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(identifier: "Asia/Tokyo") ?? .gmt
+        value.firstWeekday = 2
+        return value
+    }
+
+    private static func dayKey(_ date: Date) -> String {
+        let day = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
+    }
+
+    func week(at date: Date) -> [Bool] {
+        let calendar = Self.calendar
+        guard let monday = calendar.dateInterval(of: .weekOfYear, for: date)?.start else { return [] }
+        return (0..<7).map { offset in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: monday) else { return false }
+            return studyDays.contains(Self.dayKey(day))
+        }
+    }
+
     private var valid: Bool {
         version == 1 && cards.count <= 500 && Set(cards.map(\.id)).count == cards.count &&
         cards.allSatisfy { $0.phrase.isValid && $0.interval >= 0 && (1.3...3.5).contains($0.ease) && $0.streak >= 0 }
@@ -118,9 +139,6 @@ struct TrialDeck: Codable, Equatable {
     mutating func grade(_ id: UUID, _ grade: TrialCard.Grade, now: Date) {
         guard let index = cards.firstIndex(where: { $0.id == id && $0.due <= now }) else { return }
         cards[index].record(grade, now: now)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo") ?? .gmt
-        let day = calendar.dateComponents([.year, .month, .day], from: now)
-        studyDays.insert(String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0))
+        studyDays.insert(Self.dayKey(now))
     }
 }

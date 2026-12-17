@@ -55,7 +55,7 @@ def check_info(info, version, trial=False):
     name = TRIAL_APP if trial else APP
     require(info["CFBundleIdentifier"] == pilot.BUNDLE and info["CFBundleExecutable"] == name, "bundle")
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
-    require(info["CFBundleDisplayName"] == "Phrabit 比較" and info["UIDeviceFamily"] == [1], "iPhone app")
+    require(info["CFBundleDisplayName"] == ("Phrabit β" if trial else "Phrabit 比較") and info["UIDeviceFamily"] == [1], "iPhone app")
     if trial:
         require(all(isinstance(info.get(key), str) and "端末内" in info[key] for key in MIC_KEYS), "voice disclosure")
         require("14.8秒" in info["NSMicrophoneUsageDescription"], "recording limit")

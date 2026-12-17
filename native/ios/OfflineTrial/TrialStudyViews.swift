@@ -76,7 +76,7 @@ struct TrialLibrary: View {
         }.padding(.horizontal, 16)
         .alert(item: $deleting) { card in
             Alert(title: Text("このフレーズを削除しますか？"),
-                  message: Text("比較版の保存とドリルから削除します。"),
+                  message: Text("この端末の保存とドリルから削除します。"),
                   primaryButton: .destructive(Text("削除")) { model.remove(card.id) },
                   secondaryButton: .cancel(Text("キャンセル")))
         }
@@ -100,7 +100,11 @@ struct TrialLibrary: View {
             }.buttonStyle(.plain)
             if expanded == card.id {
                 TrialDetails(phrase: card.phrase, showSource: false)
-                Button("削除", role: .destructive) { deleting = card }.font(.subheadline).frame(minHeight: 44)
+                HStack(spacing: 24) {
+                    Spacer()
+                    Button { model.play(card.phrase.text) } label: { Label("再生", systemImage: "play.fill") }
+                    Button("削除", role: .destructive) { deleting = card }
+                }.font(.subheadline).frame(minHeight: 44)
             }
         }.padding(16).background(Color.panel.opacity(0.76), in: RoundedRectangle(cornerRadius: 22))
     }
@@ -126,6 +130,22 @@ struct TrialPractice: View {
                         let empty = !deck.cards.contains { $0.phrase.language == model.target.rawValue }
                         VStack(spacing: 16) {
                             Text(empty ? "まだカードはありません" : "今回の対象カードはありません").font(.headline)
+                            if !deck.studyDays.isEmpty {
+                                let days = deck.week(at: clock.date)
+                                Text("今週の学習　\(days.filter { $0 }.count) 日").font(.subheadline.bold())
+                                HStack(spacing: 4) {
+                                    ForEach(days.indices, id: \.self) { index in
+                                        let label = ["月", "火", "水", "木", "金", "土", "日"][index]
+                                        VStack(spacing: 6) {
+                                            Text(label)
+                                            Text(days[index] ? "✓" : "−")
+                                        }.font(.footnote.bold()).frame(maxWidth: .infinity).padding(.vertical, 8)
+                                            .background(days[index] ? Color.mint.opacity(0.18) : Color.ink, in: RoundedRectangle(cornerRadius: 10))
+                                            .accessibilityElement(children: .ignore)
+                                            .accessibilityLabel(label + (days[index] ? "曜日、学習済み" : "曜日、記録なし"))
+                                    }
+                                }.padding(.horizontal)
+                            }
                             Text(empty ? "翻訳画面の「ドリルに追加」から始めましょう。" : "復習予定が来たら、また練習できます。")
                                 .font(.subheadline).foregroundStyle(Color.mist)
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -148,7 +168,11 @@ struct TrialPractice: View {
             Group {
                 if revealed == card.id {
                     ScrollView {
-                        TrialDetails(phrase: card.phrase, showSource: true).padding(20)
+                        VStack(alignment: .leading) {
+                            Button { model.play(card.phrase.text) } label: { Label("再生", systemImage: "play.fill") }
+                                .frame(minHeight: 44)
+                            TrialDetails(phrase: card.phrase, showSource: true)
+                        }.padding(20)
                     }
                 } else {
                     Button { revealed = card.id } label: {

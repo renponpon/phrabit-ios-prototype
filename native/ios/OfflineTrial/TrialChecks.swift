@@ -215,6 +215,16 @@ struct TrialChecks {
         let translation = TrialFakeTranslator()
         let directory = root.appendingPathComponent("App", isDirectory: true)
         let rules = try TrialRules(directory: resources)
+        for target in LabTarget.allCases {
+            let examples = try rules.examples(language: target.rawValue)
+            precondition(examples.count == 9 && Set(examples.map(\.source)).count == examples.count)
+            precondition(examples.allSatisfy { $0.note.confidence == .matched && ($0.reading == nil) == (target == .en) })
+        }
+        var unsafe = try rules.review("明日、何時に起こせばいい？", language: "zh", translation: "明天几点起床好呢？")
+        unsafe.choose(0)
+        precondition(!unsafe.confirmed && (try? rules.phrase(unsafe)) == nil)
+        unsafe.choose(1)
+        precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
         try await checkMeasurement(rules, resources: resources, directory: directory, settings: settings)
         precondition(!manager.fileExists(atPath: directory.path))
@@ -225,6 +235,16 @@ struct TrialChecks {
         model.scene(.active)
         try await eventually { !model.readingDeck }
         precondition(model.deck?.cards.isEmpty == true && voice.starts == 0)
+        guard let firstExample = model.examples().first else { preconditionFailure("Missing offline examples") }
+        model.selectExample(firstExample)
+        precondition(model.answer?.text == firstExample.text && translation.inputs.isEmpty && voice.starts == 0)
+        model.save()
+        precondition(model.deck?.cards.first?.phrase == firstExample)
+        model.changeTab(.library)
+        if let exampleCard = model.deck?.cards.first { model.remove(exampleCard.id) }
+        model.changeTab(.home)
+        model.edit("")
+        precondition(model.example == nil && model.answer == nil && model.deck?.cards.isEmpty == true)
         model.prepareLanguage(all: true)
         try await eventually { model.idle }
         precondition(translation.checked == [.en, .zh, .traditional] && voice.preparations == 1 && voice.starts == 0)
@@ -273,6 +293,9 @@ struct TrialChecks {
         model.finishVoice()
         try await eventually { model.idle }
         precondition(model.input == "書きかけ" && model.answer == nil && model.message == TrialIssue.missing.rawValue)
+        precondition(model.retryText == "こんにちは" && model.needsSetup)
+        model.recoverText()
+        precondition(model.input == "こんにちは" && model.retryText == nil)
         translation.installed = true
         model.beginVoice()
         try await eventually { model.phase == .recording }
@@ -297,6 +320,7 @@ struct TrialChecks {
         model.grade(first.id, .good)
         model.grade(first.id, .easy)
         precondition(model.deck?.cards.first?.interval == 1 && model.deck?.studyDays.count == 1)
+        precondition(model.deck?.week(at: Date()).filter({ $0 }).count == 1)
         let restored = newSession()
         restored.scene(.active)
         try await eventually { !restored.readingDeck }

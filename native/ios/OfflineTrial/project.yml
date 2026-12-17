@@ -50,7 +50,7 @@ targets:
     info:
       path: Generated/Trial-Info.plist
       properties:
-        CFBundleDisplayName: Phrabit 比較
+        CFBundleDisplayName: Phrabit β
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         NSMicrophoneUsageDescription: 話した日本語を端末内で翻訳するため、最長14.8秒録音します。録音は認識用に開いた時点で削除し、外部へ送りません。

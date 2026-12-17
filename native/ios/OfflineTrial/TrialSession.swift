@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import Translation
+#if os(iOS)
+import AVFoundation
+#endif
 
 @MainActor
 protocol TrialVoiceInput {
@@ -78,9 +81,12 @@ final class TrialSession: ObservableObject {
     @Published private(set) var timing = ""
     @Published private(set) var recordingStart: Date?
     @Published private(set) var automaticStop = false
+    @Published private(set) var example: TrialPhrase?
+    @Published private(set) var retryText: String?
+    @Published private(set) var needsSetup = false
     @Published var presented: Panel?
     enum Panel: Int, Identifiable {
-        case setup, benchmark, lab
+        case setup, examples
         var id: Int { rawValue }
     }
 
@@ -101,6 +107,34 @@ final class TrialSession: ObservableObject {
     private var warming: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var current = UUID()
+
+    #if os(iOS)
+    private var speaker: AVSpeechSynthesizer?
+
+    func play(_ text: String) {
+        guard !checkOnly, active, idle, !text.isEmpty else { return }
+        stopPlayback()
+        let code = target == .en ? "en-US" : target == .traditional ? "zh-TW" : "zh-CN"
+        guard let voice = AVSpeechSynthesisVoice(language: code) else {
+            message = "この言語の読み上げ音声を利用できません。"
+            return
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.9
+        let playback = AVSpeechSynthesizer()
+        playback.usesApplicationAudioSession = false
+        speaker = playback
+        playback.speak(utterance)
+    }
+    #endif
+
+    private func stopPlayback() {
+        #if os(iOS)
+        speaker?.stopSpeaking(at: .immediate)
+        speaker = nil
+        #endif
+    }
 
     #if os(iOS)
     convenience init(checkOnly: Bool = false) {
@@ -132,6 +166,7 @@ final class TrialSession: ObservableObject {
 
     func scene(_ state: ScenePhase) {
         active = state == .active
+        if !active && !checkOnly { stopPlayback() }
         if checkOnly {
             if state == .background || (!active && (phase == .recording || phase == .recognizing || phase == .translating)) {
                 clearMeasurement("画面を離れたため音声と認識内容を破棄しました。")
@@ -168,6 +203,7 @@ final class TrialSession: ObservableObject {
         tab = .home
         guard settings.bool(forKey: TrialLaunch.optIn), speech.hasPermission else {
             message = TrialIssue.locked.rawValue
+            needsSetup = true
             return
         }
         beginVoice(request: request)
@@ -175,13 +211,16 @@ final class TrialSession: ObservableObject {
 
     func changeTab(_ next: TrialTab) {
         guard next != tab else { return }
+        stopPlayback()
         if !idle { cancel("") }
         tab = next
         message = ""
+        needsSetup = false
     }
 
     func changeLanguage(_ next: LabTarget) {
         guard next != target, idle else { return }
+        stopPlayback()
         translator.reset()
         target = next
         if !checkOnly { settings.set(next.rawValue, forKey: "OfflineTrial.target") }
@@ -195,10 +234,36 @@ final class TrialSession: ObservableObject {
     }
 
     private func clearResult() {
+        stopPlayback()
+        example = nil
+        retryText = nil
+        needsSetup = false
         answer = nil
         timing = ""
         message = ""
         automaticStop = false
+    }
+
+    func examples() -> [TrialPhrase] {
+        guard !checkOnly, let rules else { return [] }
+        return (try? rules.examples(language: target.rawValue)) ?? []
+    }
+
+    func selectExample(_ phrase: TrialPhrase) {
+        guard idle, active, tab == .home, examples().contains(phrase) else { return }
+        clearResult()
+        input = phrase.source
+        example = phrase
+        let reading = phrase.reading.map { LabDecision.Pinyin(text: $0, changes: 0, uncertain: []) }
+        let decision = LabDecision(topic: nil, prompt: nil, options: [], reading: reading)
+        answer = TrialAnswer(source: phrase.source, language: phrase.language, original: phrase.text, decision: decision)
+        presented = nil
+    }
+
+    func recoverText() {
+        guard idle, let retryText else { return }
+        clearResult()
+        input = retryText
     }
 
     private func check(_ ticket: UUID) throws {
@@ -233,6 +298,8 @@ final class TrialSession: ObservableObject {
         preparation = nil
         phase = .idle
         message = status
+        needsSetup = [TrialIssue.missing.rawValue, TrialSpeechIssue.missing.rawValue,
+                      TrialIssue.unavailable.rawValue, TrialIssue.locked.rawValue].contains(status)
     }
 
     func cancel(_ status: String = "キャンセルしました。") {
@@ -247,6 +314,9 @@ final class TrialSession: ObservableObject {
     }
 
     private func launch(_ next: Phase, _ body: @escaping @MainActor (UUID) async throws -> Void) {
+        stopPlayback()
+        retryText = nil
+        needsSetup = false
         let ticket = UUID()
         current = ticket
         phase = next
@@ -270,10 +340,10 @@ final class TrialSession: ObservableObject {
         }
     }
 
-    func prepareLanguage(all: Bool = false) {
+    func prepareLanguage(all: Bool = false, withVoice: Bool = false) {
         guard active, idle else { return }
         pendingLanguages = all ? [.en, .zh, .traditional] : [target]
-        includeSpeech = all
+        includeSpeech = all || withVoice
         launch(.preparing) { [self] ticket in
             try await nextLanguage(ticket)
         }
@@ -298,7 +368,8 @@ final class TrialSession: ObservableObject {
             message = "翻訳データは準備済みです。日本語の音声認識を準備しています。"
             try await speech.prepare()
             try check(ticket)
-            complete("3言語と日本語の音声認識を準備しました。録音はしていません。")
+            if !checkOnly { settings.set(true, forKey: "OfflineTrial.didSetUp") }
+            complete("翻訳と日本語の音声認識を準備しました。録音はしていません。")
         } else {
             complete("翻訳データは準備済みです。")
         }
@@ -382,7 +453,14 @@ final class TrialSession: ObservableObject {
             try check(ticket)
             let clean = try normalized(text)
             if input.isEmpty { input = clean }
-            try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
+            do {
+                try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
+            } catch {
+                if current == ticket, !checkOnly, active, input != clean, !(error is CancellationError) {
+                    retryText = clean
+                }
+                throw error
+            }
         }
     }
 
@@ -428,6 +506,7 @@ final class TrialSession: ObservableObject {
             timing = translation
         }
         automaticStop = automatic
+        example = nil
         input = source
         answer = reviewed
         complete("")
@@ -452,17 +531,22 @@ final class TrialSession: ObservableObject {
     }
 
     func save() {
-        guard idle, let answer, answer.source == input, answer.language == target.rawValue, let rules else { return }
-        update { try $0.add(rules.phrase(answer), now: Date()) }
+        guard idle, retryText == nil, let answer, answer.source == input, answer.language == target.rawValue, let rules else { return }
+        update { deck in
+            let phrase = try example ?? rules.phrase(answer)
+            try deck.add(phrase, now: Date())
+        }
     }
 
     func remove(_ id: UUID) {
         guard tab == .library else { return }
+        stopPlayback()
         update { $0.delete(id) }
     }
 
     func grade(_ id: UUID, _ grade: TrialCard.Grade) {
         guard tab == .practice, deck?.next(language: target.rawValue, now: Date())?.id == id else { return }
+        stopPlayback()
         update { $0.grade(id, grade, now: Date()) }
     }
 }

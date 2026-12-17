@@ -203,7 +203,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn("PhrabitOfflineTrial", lab.build_args(Path("work"), "8.1"))
 
     def test_speech_requires_both_purpose_strings_and_no_additional_permissions(self):
-        info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP,
+        info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP, "CFBundleDisplayName": "Phrabit β",
                 "NSMicrophoneUsageDescription": "端末内で14.8秒以内", "NSSpeechRecognitionUsageDescription": "端末内でのみ認識"}
         lab.check_info(info, "4.1", trial=True)
         with self.assertRaises(lab.PilotError):
@@ -221,7 +221,7 @@ class ComparisonTests(unittest.TestCase):
     def test_missing_components_cloud_symbols_and_privacy_changes_stop_the_speech_build(self):
         with tempfile.TemporaryDirectory() as folder:
             app = Path(folder)
-            info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP,
+            info = {**self.info, "CFBundleExecutable": lab.TRIAL_APP, "CFBundleDisplayName": "Phrabit β",
                     "NSMicrophoneUsageDescription": "端末内で14.8秒以内", "NSSpeechRecognitionUsageDescription": "端末内でのみ認識"}
             (app / "Info.plist").write_bytes(plistlib.dumps(info))
             for name in ("Cases.json", "QualityChecks.json", "Quality.js"):

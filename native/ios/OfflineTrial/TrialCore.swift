@@ -11,8 +11,8 @@ enum TrialIssue: String, LocalizedError {
     case review = "意味を確かめてから、使う表現を選んでください。"
     case persistence = "保存内容を開けないため、上書きせずに停止しました。"
     case space = "保存できませんでした。空き容量を確認してください。"
-    case limit = "この試作の保存上限です。不要なカードを削除してください。"
-    case locked = "端末の準備が必要です。翻訳画面から一度「音声」をお試しください。"
+    case limit = "保存上限の500枚に達しました。不要なカードを削除してください。"
+    case locked = "右上の「端末内」でショートカット録音をオンにして、翻訳画面の「音声」でマイクを許可してください。"
 
     var errorDescription: String? { rawValue }
 }
@@ -66,7 +66,7 @@ struct TrialAnswer {
     private(set) var selected: Int?
 
     var requiresChoice: Bool { decision.topic != nil || decision.prompt != nil || !decision.options.isEmpty }
-    var originalAllowed: Bool { decision.topic != "transport" && decision.topic != "route" }
+    var originalAllowed: Bool { !["transport", "route", "unsafe"].contains(decision.topic ?? "") }
     var confirmed: Bool { !requiresChoice || selected != nil }
     var text: String {
         if let selected, selected > 0 { return decision.options[selected - 1].text }
@@ -97,6 +97,14 @@ final class TrialRules {
     private let runtime: JSContext
     private let meaning: JSValue
     private let notes: JSValue
+
+    func examples(language: String) throws -> [TrialPhrase] {
+        let phrases: [TrialPhrase] = try invoke(notes, "examples", [language])
+        guard !phrases.isEmpty, phrases.allSatisfy({ $0.isValid && $0.language == language }) else {
+            throw TrialIssue.rules
+        }
+        return phrases
+    }
 
     init(directory: URL) throws {
         guard let context = JSContext() else { throw TrialIssue.rules }

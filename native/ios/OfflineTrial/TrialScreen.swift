@@ -23,11 +23,11 @@ struct TrialButton: ButtonStyle {
 }
 
 @MainActor
-struct TrialScreen<Lab: View>: View {
+struct TrialScreen: View {
     @StateObject private var model = TrialSession()
     @Environment(\.scenePhase) private var scene
     @State private var obscured = false
-    let lab: () -> Lab
+    @AppStorage("OfflineTrial.didSetUp") private var didSetUp = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +36,10 @@ struct TrialScreen<Lab: View>: View {
                 Text(model.message).font(.footnote).foregroundStyle(Color.mist)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 10)
                     .accessibilityAddTraits(.isStaticText)
+            }
+            if model.idle, model.tab == .home, model.needsSetup || (!didSetUp && model.answer == nil && model.input.isEmpty) {
+                Button(model.needsSetup ? "準備状況を確認" : "はじめに：言語と音声を準備") { model.presented = .setup }
+                    .buttonStyle(TrialButton()).padding(.horizontal, 20).padding(.bottom, 8)
             }
             switch model.tab {
             case .home: TrialHome(model: model)
@@ -49,8 +53,7 @@ struct TrialScreen<Lab: View>: View {
         .sheet(item: $model.presented) { panel in
             switch panel {
             case .setup: TrialSetup(model: model)
-            case .benchmark: TrialBenchmarkScreen()
-            case .lab: lab()
+            case .examples: TrialExamples(model: model)
             }
         }
         .onChange(of: scene, initial: true) { _, state in
@@ -77,11 +80,7 @@ struct TrialScreen<Lab: View>: View {
                 Text("端末内").font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
                     .foregroundStyle(Color.mist).background(Color.panel, in: Capsule())
             }.disabled(!model.idle)
-            Menu {
-                Button("言語と音声の準備") { model.presented = .setup }
-                Button("新しい48文と音声を確認") { model.presented = .benchmark }
-                Button("従来の比較") { model.presented = .lab }
-            } label: {
+            Button { model.presented = .setup } label: {
                 Image(systemName: "line.3.horizontal").font(.title3.bold())
                     .frame(width: 38, height: 44).foregroundStyle(Color.mist)
             }.disabled(!model.idle).accessibilityLabel("設定")
@@ -117,7 +116,7 @@ struct TrialLanguage: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(model.target == .zh ? "中国語" : model.target.title)
+                Text(model.target.title)
                     .lineLimit(1).minimumScaleFactor(0.7)
                 Image(systemName: "chevron.down").font(.caption2)
             }
@@ -137,15 +136,16 @@ private struct TrialSetup: View {
         NavigationStack {
             List {
                 Section {
-                    Button("比較用に3言語と音声認識を一括準備") { model.prepareLanguage(all: true) }
-                        .fontWeight(.semibold)
                     TrialLanguage(model: model)
-                    Button("日本語 → " + model.target.title + " を準備") { model.prepareLanguage() }
+                    Button(model.target.title + "と音声認識を準備") { model.prepareLanguage(withVoice: true) }
+                        .fontWeight(.semibold)
+                    Button("文字翻訳だけ準備") { model.prepareLanguage() }
                     Button("日本語の音声認識を準備") { model.prepareSpeech() }
+                    Button("全言語と音声認識を一括準備") { model.prepareLanguage(all: true) }
                 } header: {
                     Text("初回のみ・通信できる場所で")
                 } footer: {
-                    Text("一括準備では英語・簡体字・繁体字と音声認識のデータを取得します。準備だけでは録音しません。認識・翻訳は端末内で行います。")
+                    Text("最初は使う言語だけで十分です。準備だけでは録音しません。音声認識と翻訳は端末内で行います。")
                 }.disabled(!model.idle)
                 if !model.idle {
                     ProgressView(model.message.isEmpty ? model.phase.rawValue : model.message)
@@ -155,18 +155,47 @@ private struct TrialSetup: View {
                 }
                 Section("ロック画面から使う") {
                     Toggle("ショートカットで録音を開始", isOn: $quickCapture)
-                    Text("先に翻訳画面で「音声」を押し、マイクを許可してください。ショートカット「端末で話して翻訳」から開いた時だけ、認証後に録音します。通常起動では録音しません。").font(.footnote)
+                    Text("① 翻訳画面で「音声」を押してマイクを許可し、キャンセルします。\n② ロック画面を長押しして「カスタマイズ」から「ショートカット」を追加します。\n③ 「端末で話して翻訳」を選びます。上の設定がオンなら認証後に録音が始まります。通常起動では録音しません。").font(.footnote)
                 }
-                Section("この比較版について") {
+                Section("Phrabit β") {
                     Text("中国語の読みは普通話です。訳と読みは候補なので、大切な内容は相手にも確認してください。")
-                    Text("所要時間はアプリが指示を受けてから計測します。起動前の待ち時間や画面の描画は含みません。")
-                    Text("「ドリルに追加」した内容と練習記録だけを比較版に保存します。普段のPhrabitとの同期やバックアップはありません。")
+                    Text("自由入力はAppleの端末内翻訳、例文はあらかじめ用意した教材です。")
+                    Text("追加したカードと練習記録はこの端末だけに保存されます。普段のPhrabitとの同期やバックアップはありません。")
                 }.font(.footnote)
             }
             .navigationTitle("言語と音声").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
             .translationTask(model.preparation) { session in await model.download(session) }
             .onDisappear { if !model.idle { model.cancel() } }
+        }
+    }
+}
+
+@MainActor
+private struct TrialExamples: View {
+    @ObservedObject var model: TrialSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(model.examples(), id: \.source) { example in
+                        Button { model.selectExample(example) } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(example.source).foregroundStyle(.white)
+                                Text(example.text).font(.subheadline).foregroundStyle(Color.mist)
+                            }.multilineTextAlignment(.leading).padding(.vertical, 6)
+                        }
+                    }
+                } header: {
+                    Text("タップして訳と使い方を表示")
+                } footer: {
+                    Text("通信や言語の準備は不要です。選んだ例文で入力欄を置き換えます。")
+                }
+            }
+            .navigationTitle(model.target.title + "の例文").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
         }
     }
 }
@@ -181,7 +210,15 @@ private struct TrialHome: View {
             ScrollView {
                 VStack(spacing: 16) {
                     editor.id("editor")
-                    if let answer = model.answer, model.idle {
+                    if let retry = model.retryText {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("今回聞き取った日本語").font(.caption).foregroundStyle(Color.mist)
+                            Text(retry).textSelection(.enabled)
+                            Button("入力欄をこの文に置き換える") { model.recoverText() }.buttonStyle(TrialButton())
+                        }.padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    if let answer = model.answer, model.idle, model.retryText == nil {
+                        if !model.message.isEmpty { Text("前の翻訳").font(.footnote).foregroundStyle(Color.mist) }
                         TrialResult(model: model, answer: answer) {
                             proxy.scrollTo("editor", anchor: .top)
                             editing = true
@@ -192,7 +229,10 @@ private struct TrialHome: View {
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: model.phase) { _, phase in
                 if phase != .idle { editing = false }
-                if phase == .idle && model.answer != nil { proxy.scrollTo("result", anchor: .top) }
+                if phase == .idle && model.answer != nil && model.message.isEmpty { proxy.scrollTo("result", anchor: .top) }
+            }
+            .onChange(of: model.example) { _, selected in
+                if selected != nil { proxy.scrollTo("result", anchor: .top) }
             }
         }
     }
@@ -231,7 +271,7 @@ private struct TrialHome: View {
             }.padding(20)
             HStack(spacing: 0) {
                 if model.idle {
-                    action("例文", "text.bubble") { model.edit("この近くに地下鉄の駅はありますか？") }
+                    action("例文", "text.bubble") { editing = false; model.presented = .examples }
                     action("翻訳", "paperplane") { model.submit() }
                         .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     action("音声", "mic") { model.beginVoice() }
@@ -265,8 +305,15 @@ struct TrialResult: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.automaticStop { Text("14.8秒で自動停止しました。").font(.footnote) }
-            Text(answer.source).font(.body).foregroundStyle(Color.mist)
-            Text(model.target.title).font(.footnote.bold()).foregroundStyle(Color.mist)
+            HStack {
+                Text(model.target.title + (model.example == nil ? "" : "・例文")).font(.footnote.bold()).foregroundStyle(Color.mist)
+                Spacer()
+                if !model.checkOnly, answer.confirmed {
+                    Button { model.play(answer.text) } label: {
+                        Label("再生", systemImage: "play.fill").font(.subheadline).frame(minHeight: 44)
+                    }
+                }
+            }
             if answer.confirmed {
                 resultText(answer.text).font(.title.bold())
                 if let reading = answer.reading {
@@ -292,11 +339,17 @@ struct TrialResult: View {
                     .font(.subheadline).frame(minHeight: 44)
             }
             if !model.checkOnly {
+                if let note = model.example?.note {
+                    Text(note.usage).font(.subheadline).foregroundStyle(Color.mist)
+                    if let reply = note.reply, let japanese = note.replyJapanese {
+                        Text("返答例：\(reply)\n\(japanese)").font(.subheadline)
+                    }
+                }
                 Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
                     .buttonStyle(TrialButton(primary: true))
                     .disabled(!answer.confirmed || model.isSaved || model.deck == nil)
             }
-            Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist)
+            if model.checkOnly { Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
             .background(Color.panel.opacity(0.8), in: RoundedRectangle(cornerRadius: 26))
     }

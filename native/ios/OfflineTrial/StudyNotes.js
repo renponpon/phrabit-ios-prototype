@@ -52,6 +52,53 @@
   const slow = ["Sure, I'll slow down.", "好，我说慢一点。", "好，我說慢一點。", "はい、少しゆっくり話しますね。"];
   const accept = ["Sounds good!", "好啊！", "好啊！", "いいですね！"];
 
+  const phrases = [];
+  function prepare(source, english, chinese, traditional, reading, usage, reply) {
+    add(source, english, chinese, traditional, usage, reply);
+    phrases.push([english, chinese, traditional].map((text, index) => ({
+      source, language: languages[index], text, reading: index === 0 ? null : reading,
+      note: JSON.parse(describe(index, usage, reply))
+    })));
+  }
+
+  prepare("この授業は途中からでも参加できますか？", "Can I join this class partway through?",
+    "这节课可以中途参加吗？", "這節課可以中途參加嗎？", "zhè jié kè kě yǐ zhōng tú cān jiā ma",
+    "授業が始まったあとに参加してよいか、先生や受付に聞く表現です。", allow);
+  prepare("学生証をなくしたので、再発行をお願いします。", "I lost my student ID. Could I get a replacement?",
+    "我把学生证弄丢了，请帮我补发。", "我把學生證弄丟了，請幫我補發。", "wǒ bǎ xué shēng zhèng nòng diū le qǐng bāng wǒ bǔ fā",
+    "窓口で、なくしたものを先に伝えてから再発行を頼みます。",
+    ["Please fill out this form.", "请填一下这张表。", "請填一下這張表。", "この用紙に記入してください。"]);
+  prepare("説明が速すぎて、最後のところが聞き取れませんでした。", "That was a little too fast for me. I missed the last part.",
+    "讲解得太快了，最后的部分我没听清楚。", "講解得太快了，最後的部分我沒聽清楚。",
+    "jiǎng jiě de tài kuài le zuì hòu de bù fen wǒ méi tīng qīng chu",
+    "全部ではなく最後の部分を聞き直したいときに使えます。", repeat);
+  prepare("充電できる席に移ってもいいですか？", "Could I move to a seat where I can charge my device?",
+    "我可以换到能充电的座位吗？", "我可以換到能充電的座位嗎？", "wǒ kě yǐ huàn dào néng chōng diàn de zuò wèi ma",
+    "カフェなどで、移動する前にお店の人に尋ねます。",
+    ["The seats by the window have outlets.", "靠窗的座位有插座。", "靠窗的座位有插座。", "窓際の席にはコンセントがあります。"]);
+  prepare("一緒に頼んだスープがまだ来ていません。", "The soup we ordered with this hasn't arrived yet.",
+    "一起点的汤还没来。", "一起點的湯還沒來。", "yì qǐ diǎn de tāng hái méi lái",
+    "追加注文ではなく、先に頼んだ料理について確認したいときに使います。", check);
+  prepare("お箸をもう一膳いただけますか？", "Could I have another pair of chopsticks?",
+    "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？", "kě yǐ zài gěi wǒ yì shuāng kuài zi ma",
+    "箸は二本で一膳です。追加で一組お願いするときの言い方です。",
+    ["Of course. I'll bring them over.", "好的，我这就拿来。", "好的，我這就拿來。", "はい、すぐお持ちします。"]);
+  prepare("この荷物は夕方まで預かってもらえますか？", "Could you keep this luggage until this evening?",
+    "可以帮我保管这件行李到傍晚吗？", "可以幫我保管這件行李到傍晚嗎？", "kě yǐ bāng wǒ bǎo guǎn zhè jiàn xíng li dào bàng wǎn ma",
+    "ホテルなどで荷物を預ける際、引き取りの時間も一緒に伝えます。", allow);
+  prepare("朝食を持ち帰り用に包んでもらえますか？", "Could you pack my breakfast to go?",
+    "可以帮我把早餐打包带走吗？", "可以幫我把早餐打包帶走嗎？", "kě yǐ bāng wǒ bǎ zǎo cān dǎ bāo dài zǒu ma",
+    "その場で食べず、持ち帰りたいときに使います。", allow);
+  prepare("この用紙の裏にも住所を書きますか？", "Should I write my address on the back of this form too?",
+    "这张表格的背面也要写地址吗？", "這張表格的背面也要寫地址嗎？", "zhè zhāng biǎo gé de bèi miàn yě yào xiě dì zhǐ ma",
+    "表にも記入した項目を裏面にも書く必要があるか確認します。",
+    ["No, just on the front.", "不用，只写正面就行。", "不用，只寫正面就行。", "いいえ、表だけで大丈夫です。"]);
+
+  function examples(language) {
+    const index = languages.indexOf(language);
+    return JSON.stringify(index < 0 ? [] : phrases.map(group => group[index]));
+  }
+
   add("おはよう|おはようございます", "Good morning|Morning", "早上好|早安|早", "早上好|早安|早",
     "朝に会ったときの挨拶です。相手から先に言われたら、同じ挨拶を返せます。",
     ["Good morning!", "早上好！", "早安！", "おはようございます！"]);
@@ -1002,5 +1049,5 @@
     return meeting(phrase, index, translation) || localHint(phrase, index, translation);
   }
 
-  return Object.freeze({ explain });
+  return Object.freeze({ explain, examples });
 })()
