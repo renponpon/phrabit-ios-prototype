@@ -1,9 +1,12 @@
 import base64
 import hashlib
 import json
+import os
 import re
+import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import text_pilot_distribution as pilot
 from account_distribution import PilotError
@@ -14,17 +17,43 @@ class TextPilotDistributionTests(unittest.TestCase):
         self.env = dict(GITHUB_REPOSITORY=pilot.REPO, GITHUB_WORKFLOW_REF=pilot.WORKFLOW,
                         RUNNER_ENVIRONMENT="github-hosted", RUNNER_ARCH="ARM64", GITHUB_REF="refs/heads/main",
                         GITHUB_EVENT_NAME="workflow_dispatch", OWNER_ONLY="true", REVIEWED_SHA="a"*40,
-                        GITHUB_SHA="a"*40, GITHUB_RUN_NUMBER="1", GITHUB_RUN_ATTEMPT="1")
+                        GITHUB_SHA="a"*40, GITHUB_RUN_NUMBER="2", GITHUB_RUN_ATTEMPT="1")
         self.host = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
 
     def test_approval_context(self):
         self.assertEqual(pilot.context(self.env, "sign"), "12.1")
         self.assertEqual(pilot.context(dict(self.env, GITHUB_RUN_ATTEMPT="2"), "upload"), "12.2")
+        self.assertEqual(pilot.context(dict(self.env, GITHUB_RUN_NUMBER="3"), "sign"), "13.1")
+        with self.assertRaises(PilotError):
+            pilot.context(dict(self.env, GITHUB_RUN_NUMBER="1"), "sign")
         for key, value in (("GITHUB_SHA", "b"*40), ("GITHUB_REF", "refs/heads/other"), ("OWNER_ONLY", "false"),
                            ("GITHUB_EVENT_NAME", "push"), ("IOS_APP_PROFILE_BASE64", "example"),
                            ("IOS_ACCOUNTS_PROFILE_BASE64", "example"), ("RUNNER_ENVIRONMENT", "self-hosted")):
             with self.subTest(field=key), self.assertRaises(PilotError):
                 pilot.context({**self.env, key: value}, "sign")
+
+    def test_signing_identity_checks_only_the_leaf_and_cleans_up(self):
+        app = Path(__file__).resolve().parent
+        def extract(command, *, cwd, capture_output, timeout):
+            self.assertEqual(command, ["/usr/bin/codesign", "--display", "--extract-certificates", app])
+            self.assertTrue(capture_output)
+            self.assertNotEqual(Path(cwd), app)
+            (Path(cwd) / "codesign0").write_bytes(b"leaf")
+            (Path(cwd) / "codesign1").write_bytes(b"issuer")
+            return pilot.subprocess.CompletedProcess(command, 0)
+        with patch.object(pilot.subprocess, "run", side_effect=extract) as runner:
+            self.assertEqual(pilot.signing_identity(app), hashlib.sha256(b"leaf").hexdigest())
+            self.assertFalse(Path(runner.call_args.kwargs["cwd"]).exists())
+        for status in (0, 1):
+            with patch.object(pilot.subprocess, "run", return_value=pilot.subprocess.CompletedProcess([], status)):
+                with self.assertRaises(PilotError):
+                    pilot.signing_identity(app)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires Apple codesign")
+    def test_actual_codesign_on_installed_xcode(self):
+        xcode = Path(os.environ["DEVELOPER_DIR"]).parents[1]
+        self.assertEqual(xcode.suffix, ".app")
+        self.assertRegex(pilot.signing_identity(xcode), r"^[a-f0-9]{64}$")
 
     def test_pin_and_preview(self):
         def config(host, change=False):

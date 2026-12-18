@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,6 +17,7 @@ from text_pilot_profile import ATTEST, BUNDLE, PILOT, check_config, validate_pro
 REPO = "renponpon/phrabit-ios-prototype"
 WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
 APP = "PhrabitTextPilot"
+FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 
 
@@ -30,7 +32,8 @@ def context(env, stage):
                  "IOS_ACCOUNTS_HOST"}.intersection(env), "other app")
     number, attempt = env["GITHUB_RUN_NUMBER"], env["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
-    return str(11 + int(number)) + "." + attempt
+    require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
+    return str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
 
 
 def configuration(encoded, digest):
@@ -52,6 +55,16 @@ def check_info(info, version, host):
                                 "UIFileSharingEnabled"}).intersection(info), "unexpected capability")
 
 
+def signing_identity(app):
+    with tempfile.TemporaryDirectory() as folder:
+        result = subprocess.run(["/usr/bin/codesign", "--display", "--extract-certificates", app.resolve(strict=True)],
+                                cwd=folder, capture_output=True, timeout=60)
+        leaf = Path(folder) / "codesign0"
+        require(result.returncode == 0 and leaf.is_file() and not leaf.is_symlink() and leaf.stat().st_size > 0,
+                "signing identity")
+        return hashlib.sha256(leaf.read_bytes()).hexdigest()
+
+
 def inspect(app, version, host, team=None, certificate=None):
     check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host)
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
@@ -66,13 +79,11 @@ def inspect(app, version, host, team=None, certificate=None):
     run("codesign", "--verify", "--strict", app, stage="signature")
     with tempfile.TemporaryDirectory() as folder:
         entitlements = Path(folder) / "signed.plist"
-        prefix = Path(folder) / "cert"
         run("codesign", "-d", "--xml", "--entitlements", entitlements, app, stage="signed entitlements")
         values = plistlib.loads(entitlements.read_bytes())
         require(values.pop(ATTEST, None) == "production", "TestFlight App Attest")
         check_entitlements(values, team)
-        run("codesign", "-d", "--extract-certificates", prefix, app, stage="signing identity")
-        require(hashlib.sha256((Path(folder) / "cert0").read_bytes()).hexdigest() == certificate, "certificate")
+    require(signing_identity(app) == certificate, "certificate")
 
 
 def build_args(temp, version, host):
