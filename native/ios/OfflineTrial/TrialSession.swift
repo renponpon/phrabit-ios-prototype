@@ -10,6 +10,17 @@ enum TrialIssue: Error {
 enum PilotSentence {
     static let text = "この授業は途中からでも参加できますか？"
 }
+
+struct PilotTicket: Decodable {
+    let status: String
+    let requestId: String
+    let nonce: String
+
+    var valid: Bool {
+        status == "verified" && UUID(uuidString: requestId)?.uuidString.lowercased() == requestId &&
+            nonce.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+    }
+}
 #else
 import SwiftUI
 import Translation
@@ -41,7 +52,16 @@ protocol TrialTranslation {
 #endif
 
 struct TrialTextRequest: Encodable, Sendable {
+    #if PHRABIT_TEXT_PILOT
+    let requestId: String
+    init(text: String, language: String, requestId: String = UUID().uuidString.lowercased()) {
+        self.requestId = requestId
+        self.text = text
+        self.language = language
+    }
+    #else
     let requestId = UUID().uuidString.lowercased()
+    #endif
     let text: String
     let language: String
 }
@@ -151,6 +171,15 @@ struct TrialTextGateway {
 @MainActor
 final class TrialVerifiedTextService: TrialTextService {
     private let gateway: TrialTextGateway
+    #if PHRABIT_TEXT_PILOT
+    private var prepared: (id: String, nonce: String, deadline: ContinuousClock.Instant)?
+    func prepare(_ ticket: PilotTicket, started: ContinuousClock.Instant) throws -> TrialTextRequest {
+        try checkAccess()
+        guard prepared == nil, ticket.valid else { throw TrialIssue.response }
+        prepared = (ticket.requestId, ticket.nonce, started.advanced(by: .seconds(24)))
+        return TrialTextRequest(text: PilotSentence.text, language: "zh", requestId: ticket.requestId)
+    }
+    #endif
     private let currentAccess: () -> TrialTextAccess
     var access: TrialTextAccess { currentAccess() }
 
@@ -176,7 +205,19 @@ final class TrialVerifiedTextService: TrialTextService {
         else { throw TrialIssue.input }
         let body = try JSONEncoder().encode(request)
         guard body.count <= 2048 else { throw TrialIssue.input }
+        #if PHRABIT_TEXT_PILOT
+        guard let ticket = prepared, ticket.id == request.requestId else { throw TrialIssue.unavailable }
+        prepared = nil
+        let nonce: String
+        if ContinuousClock.now < ticket.deadline {
+            nonce = ticket.nonce
+        } else {
+            nonce = try await gateway.challenge(request.requestId)
+            guard nonce != ticket.nonce else { throw TrialIssue.response }
+        }
+        #else
         let nonce = try await gateway.challenge(request.requestId)
+        #endif
         try checkAccess()
         guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw TrialIssue.response }

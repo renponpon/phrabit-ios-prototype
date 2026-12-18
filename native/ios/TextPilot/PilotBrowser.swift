@@ -20,7 +20,7 @@ import WebKit
 import Combine
 
 @MainActor
-final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     enum Failure: Error { case login, closed, unexpected }
     @Published private(set) var ready = false
     @Published private(set) var message = ""
@@ -31,6 +31,19 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     private var closed = false
     private var documentAccepted = false
     private var revision = UUID()
+    var onTranslation: ((String) -> Void)?
+    private var pendingID: String?
+    private var previewText: String?
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.webView === web, message.frameInfo.isMainFrame, message.name == "translation",
+              let page, ready, web.url == page, !web.isLoading, !closed, message.frameInfo.request.url == page,
+              let body = message.body as? [String:String], body.count == 2,
+              let id = pendingID, body["requestId"] == id, previewText == nil, let text = body["text"],
+              TrialTextResult(requestId: id, text: text, reading: nil).isValid(for: "zh") else { return }
+        previewText = text
+        onTranslation?(text)
+    }
 
     override init() {
         let host = Bundle.main.object(forInfoDictionaryKey: "PhrabitTextPilotHost") as? String
@@ -63,6 +76,8 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     private func reset(_ text: String) {
+        pendingID = nil
+        previewText = nil
         revision = UUID()
         ready = false
         documentAccepted = false
@@ -136,6 +151,22 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             throw Failure.unexpected
         }
         let token = revision
+        let streaming = path == TrialTextGateway.path
+        let controller = web.configuration.userContentController
+        if streaming {
+            guard pendingID == nil, let fields = try? JSONDecoder().decode([String:String].self, from: body),
+                  let id = fields["requestId"], UUID(uuidString: id) != nil else { throw Failure.unexpected }
+            pendingID = id
+            previewText = nil
+            controller.add(self, contentWorld: world, name: "translation")
+        }
+        defer {
+            if streaming {
+                controller.removeScriptMessageHandler(forName: "translation", contentWorld: world)
+                pendingID = nil
+                previewText = nil
+            }
+        }
         let result = try await web.callAsyncJavaScript(Self.exchange,
             arguments: ["expected":page.absoluteString, "path":path, "body":value, "headers":headers],
             in: nil, contentWorld: world)
@@ -145,7 +176,14 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         if status == 503 { throw Failure.closed }
         guard status == expected, let data = reply["data"] as? String,
               (1...2048).contains(data.utf8.count) else { throw Failure.unexpected }
-        return Data(data.utf8)
+        let bytes = Data(data.utf8)
+        if streaming {
+            let final = try JSONDecoder().decode(TrialTextResult.self, from: bytes)
+            guard final.requestId == pendingID, previewText == nil || previewText == final.text else {
+                throw Failure.unexpected
+            }
+        }
+        return bytes
     }
 
     private static let exchange = #"""
@@ -160,30 +198,55 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
         throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
+    if (path === "/api/beta/challenge" && headers["X-Device-Challenge"] !== undefined) {
+        if (!/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"])) throw Error("challenge");
+        outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
+    }
     if (path === "/api/beta/translate") {
         if (payload.text !== "この授業は途中からでも参加できますか？" || payload.language !== "zh" ||
             !/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"]) ||
             !/^[a-zA-Z0-9+/]{1,1366}={0,2}$/.test(headers["X-Device-Proof"] ?? "")) throw Error("sample");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
         outgoing["X-Device-Proof"] = headers["X-Device-Proof"];
+        outgoing.Accept = "application/x-ndjson";
     }
     const target = new URL(path, expected).href;
     const result = await fetch(target, {method:"POST", body, headers:outgoing, mode:"same-origin",
         credentials:"same-origin", redirect:"error", cache:"no-store", referrerPolicy:"no-referrer",
         signal:AbortSignal.timeout(path === "/api/beta/translate" ? 20000 : 12000)});
-    if (result.url !== target || result.redirected || result.headers.get("content-type")?.split(";")[0] !== "application/json")
+    const streaming = path === "/api/beta/translate" && result.status === 200;
+    const mime = streaming ? "application/x-ndjson" : "application/json";
+    if (result.url !== target || result.redirected || result.headers.get("content-type")?.split(";")[0] !== mime)
         throw Error("response");
     const reader = result.body.getReader();
     const decoder = new TextDecoder("utf-8",{fatal:true});
-    let length = 0, data = "";
+    let length = 0, data = "", first = null;
     while (true) {
         const part = await reader.read();
         if (part.done) break;
         length += part.value.length;
-        if (length > 2048) { await reader.cancel(); throw Error("limit"); }
+        if (length > (streaming ? 4096 : 2048)) { await reader.cancel(); throw Error("limit"); }
         data += decoder.decode(part.value,{stream:true});
+        if (streaming && !first && data.includes("\n")) {
+            const boundary = data.indexOf("\n");
+            first = JSON.parse(data.slice(0,boundary));
+            data = data.slice(boundary+1);
+            if (Object.keys(first).sort().join() !== "requestId,text" || first.requestId !== payload.requestId ||
+                typeof first.text !== "string" || first.text.length > 512 || !/\p{Script=Han}/u.test(first.text) ||
+                /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(first.text))
+                throw Error("preview");
+            webkit.messageHandlers.translation.postMessage(first);
+        }
     }
-    return {status:result.status, data:data+decoder.decode()};
+    data += decoder.decode();
+    if (streaming) {
+        if (!first || !/^[^\r\n]+\n$/.test(data)) throw Error("incomplete");
+        const final = JSON.parse(data);
+        if (Object.keys(final).sort().join() !== "reading,requestId,text" ||
+            final.requestId !== first.requestId || final.text !== first.text ||
+            (final.reading !== null && typeof final.reading !== "string")) throw Error("mismatch");
+    }
+    return {status:result.status, data};
     """#
 }
 #endif

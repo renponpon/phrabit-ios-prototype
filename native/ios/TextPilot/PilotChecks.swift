@@ -102,14 +102,27 @@ struct PilotChecks {
         let service = TrialVerifiedTextService(gateway: gateway) {
             TrialTextAccess(textConsent: allowed, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
         }
-        let request = TrialTextRequest(text: PilotSentence.text, language: "zh")
+        let original = TrialTextRequest(text: PilotSentence.text, language: "zh")
         let blocked = try? await service.translate(TrialTextRequest(text: "別の文", language: "zh"))
         precondition(blocked == nil && attempts == 0)
+        let unprepared = try? await service.translate(original)
+        precondition(unprepared == nil && attempts == 0)
+        let ticket = PilotTicket(status: "verified", requestId: original.requestId, nonce: nonce)
+        let request = try service.prepare(ticket, started: .now)
+        precondition(attempts == 0)
+        let other = try? await service.translate(TrialTextRequest(text: PilotSentence.text, language: "zh"))
+        precondition(other == nil && attempts == 0)
         let result = try await service.translate(request)
         precondition(result.text == "这节课可以中途参加吗？" && result.reading == "Zhè jié kè kě yǐ zhōng tú cān jiā ma?")
+        let replay = try? await service.translate(request)
+        precondition(replay == nil && attempts == 1)
+        let old = PilotTicket(status: "verified", requestId: UUID().uuidString.lowercased(), nonce: String(repeating: "b", count: 64))
+        let refreshed = try service.prepare(old, started: ContinuousClock.now.advanced(by: .seconds(-31)))
+        _ = try await service.translate(refreshed)
+        precondition(attempts == 3)
         allowed = false
         let denied = try? await service.translate(request)
-        precondition(denied == nil && attempts == 2)
+        precondition(denied == nil && attempts == 3)
         print("Protected pilot checks passed")
     }
 }

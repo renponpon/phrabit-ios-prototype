@@ -17,36 +17,84 @@ private struct LoginWindow: UIViewRepresentable {
 @MainActor
 private final class PilotSession: ObservableObject {
     @Published private(set) var attempted = false
+    @Published private(set) var prepared = false
+    @Published private(set) var timing = ""
     @Published var message = ""
     @Published var busy = false
     let browser = PilotBrowser()
     private var consent = false
     private var operation: Task<Void,Never>?
+    private var service: TrialVerifiedTextService?
+    private var request: TrialTextRequest?
+    private var preparation = ""
     private lazy var connection = TrialDeviceConnection(browser: browser) { [weak self] in
         let allowed = self?.consent == true
         return TrialTextAccess(textConsent: allowed, deviceVerified: false, regionAllowed: allowed,
                                ageAllowed: allowed, connected: self?.browser.ready == true)
     }
 
-    func check() {
-        guard !attempted, !busy, browser.ready else { return }
+    private func elapsed(_ start: ContinuousClock.Instant) -> String {
+        let duration = start.duration(to: .now).components
+        return "\(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000) ms"
+    }
+
+    func prepare() {
+        guard !attempted, !busy, !prepared, browser.ready else { return }
+        let start = ContinuousClock.now
         consent = true
+        timing = ""
         run {
-            self.message = "端末を確認しています…"
-            try await self.connection.confirmPreparedDevice()
+            self.message = "端末を確認しています。例文はまだ送信していません。"
+            let ticket = try await self.connection.confirmPreparedDevice()
             try Task.checkCancellation()
             let service = try self.connection.service()
+            let request = try service.prepare(ticket, started: start)
+            try Task.checkCancellation()
+            self.service = service
+            self.request = request
+            self.preparation = "認証・準備 " + self.elapsed(start)
+            self.timing = self.preparation
+            self.prepared = true
+            return "準備できました。ボタンを押すまで例文は送りません。"
+        }
+    }
+
+    func translate() {
+        guard prepared, !busy, !attempted, browser.ready, let service, let request else { return }
+        let start = ContinuousClock.now
+        prepared = false
+        run {
+            var shown: String?
+            self.browser.onTranslation = { [weak self] text in
+                guard let self, self.consent, self.attempted, service.access.permitted else { return }
+                shown = self.elapsed(start)
+                self.timing = self.preparation + " ／ 訳文 " + (shown ?? "")
+                self.message = text + "\nピンインを確認中…（未確定）"
+            }
+            guard service.access.permitted else { throw TrialIssue.unavailable }
+            try Task.checkCancellation()
             self.attempted = true
-            self.message = "端末を確認しました。例文を翻訳しています…"
-            let reply = try await service.translate(TrialTextRequest(text: PilotSentence.text, language: "zh"))
+            self.message = "例文を翻訳しています…"
+            let reply = try await service.translate(request)
+            try Task.checkCancellation()
+            let total = self.elapsed(start)
+            self.timing = self.preparation + " ／ 訳文 " + (shown ?? total) + " ／ 完了 " + total
             return "\(reply.text)\n\(reply.reading ?? "ピンインは確認できませんでした。")"
         }
     }
 
-    func end() {
+    func invalidate() {
         consent = false
+        prepared = false
+        browser.onTranslation = nil
+        service = nil
+        request = nil
         operation?.cancel()
         connection.invalidate()
+    }
+
+    func end() {
+        invalidate()
         browser.close()
         message = ""
     }
@@ -56,7 +104,11 @@ private final class PilotSession: ObservableObject {
         busy = true
         message = "準備しています…"
         operation = Task {
-            defer { busy = false; operation = nil; consent = false; connection.invalidate() }
+            defer {
+                busy = false
+                operation = nil
+                if !prepared { invalidate() }
+            }
             do {
                 let result = try await action()
                 try Task.checkCancellation()
@@ -101,7 +153,7 @@ private struct PilotPanel: View {
                 Spacer()
             } else if !started {
                 Text(PilotSentence.text).font(.headline)
-                Text("Vercelにログイン後、登録済みのキーで端末を確認します。検証先にキー指紋と署名を送り、上の例文だけをOpenAIに送って中国語に翻訳します。録音や保存フレーズの送信はしません。")
+                Text("ログイン後、検証先にキー指紋と署名を送り端末を確認します。翻訳ボタンを押すと上の例文だけをOpenAIに送ります。録音や保存フレーズの送信はしません。")
                 Toggle("日本国内にいる成人のテスト担当者本人として、この確認に同意します", isOn: $consent)
                 Button("本人用の検証先を開く") {
                     started = true
@@ -121,8 +173,13 @@ private struct PilotPanel: View {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(PilotSentence.text).font(.headline)
                             Text(session.message).textSelection(.enabled)
-                            if !session.attempted {
-                                Button("端末を確認し、例文をOpenAIで1回翻訳") { session.check() }
+                            if !session.timing.isEmpty {
+                                Text(session.timing).font(.footnote).monospacedDigit()
+                            }
+                            if session.prepared {
+                                Button("例文をOpenAIで1回翻訳") { session.translate() }
+                            } else if !session.busy && !session.attempted {
+                                Button("端末確認をやり直す") { session.prepare() }
                             }
                             if session.busy { ProgressView() }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -131,7 +188,7 @@ private struct PilotPanel: View {
                     Text(session.message).font(.footnote)
                 }
                 HStack {
-                    if !session.attempted {
+                    if !session.attempted && !browser.ready {
                         Button("接続し直す") { browser.open() }.disabled(session.busy)
                     }
                     Spacer()
@@ -140,6 +197,10 @@ private struct PilotPanel: View {
             }
         }
         .buttonStyle(.borderedProminent)
+        .onChange(of: browser.ready) { _, ready in
+            if ready && consent && started && !ended { session.prepare() }
+            if !ready { session.invalidate() }
+        }
         .padding()
     }
 }
