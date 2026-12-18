@@ -6,6 +6,10 @@ import CryptoKit
 enum TrialIssue: Error {
     case unavailable, response, input
 }
+
+enum PilotSentence {
+    static let text = "この授業は途中からでも参加できますか？"
+}
 #else
 import SwiftUI
 import Translation
@@ -163,7 +167,7 @@ final class TrialVerifiedTextService: TrialTextService {
     func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
         try checkAccess()
         #if PHRABIT_TEXT_PILOT
-        guard request.text == "こんにちは", request.language == "zh" else { throw TrialIssue.input }
+        guard request.text == PilotSentence.text, request.language == "zh" else { throw TrialIssue.input }
         #endif
         guard ["zh", "traditional", "en"].contains(request.language),
               (1...500).contains(request.text.utf16.count),

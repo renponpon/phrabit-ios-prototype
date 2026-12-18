@@ -16,7 +16,7 @@ private struct LoginWindow: UIViewRepresentable {
 
 @MainActor
 private final class PilotSession: ObservableObject {
-    @Published var fingerprint = ""
+    @Published private(set) var attempted = false
     @Published var message = ""
     @Published var busy = false
     let browser = PilotBrowser()
@@ -28,23 +28,18 @@ private final class PilotSession: ObservableObject {
                                ageAllowed: allowed, connected: self?.browser.ready == true)
     }
 
-    func prepare() {
-        consent = true
-        run {
-            self.fingerprint = try await self.connection.prepareFingerprint()
-            return "初回のみ、下のキー指紋を担当者へ渡してください。登録済みなら同じキーで再確認できます。"
-        }
-    }
-
     func check() {
+        guard !attempted, !busy, browser.ready else { return }
+        consent = true
         run {
             self.message = "端末を確認しています…"
             try await self.connection.confirmPreparedDevice()
-            self.message = "端末を確認しました。模擬翻訳を確認しています…"
+            try Task.checkCancellation()
             let service = try self.connection.service()
-            let reply = try await service.translate(TrialTextRequest(text: "こんにちは", language: "zh"))
-            guard reply.text == "你好！", reply.reading == "nǐ hǎo" else { throw TrialIssue.response }
-            return "端末確認・模擬翻訳に成功しました。\nこんにちは → 你好！\nnǐ hǎo"
+            self.attempted = true
+            self.message = "端末を確認しました。例文を翻訳しています…"
+            let reply = try await service.translate(TrialTextRequest(text: PilotSentence.text, language: "zh"))
+            return "\(reply.text)\n\(reply.reading ?? "ピンインは確認できませんでした。")"
         }
     }
 
@@ -53,7 +48,6 @@ private final class PilotSession: ObservableObject {
         operation?.cancel()
         connection.invalidate()
         browser.close()
-        fingerprint = ""
         message = ""
     }
 
@@ -62,15 +56,19 @@ private final class PilotSession: ObservableObject {
         busy = true
         message = "準備しています…"
         operation = Task {
-            defer { busy = false; operation = nil }
+            defer { busy = false; operation = nil; consent = false; connection.invalidate() }
             do {
                 let result = try await action()
                 try Task.checkCancellation()
                 message = result
+            } catch where attempted {
+                message = "訳文を受け取れませんでした。送信済みの可能性があるため、再送せず終了してください。"
             } catch PilotBrowser.Failure.closed {
                 message = "検証枠が閉じているか、端末の照合ができません。キーを作り直さず、この表示を担当者へ伝えてください。"
             } catch PilotBrowser.Failure.login {
                 message = "ログイン状態を確認できません。「接続し直す」を押してください。"
+            } catch GuestDeviceCheckError.unsupportedKeyState {
+                message = "登録済みの端末キーが見つかりません。再インストールせず、このまま終了してください。"
             } catch GuestDeviceCheckError.unsupported {
                 message = "この端末ではAppleの端末確認を利用できません。"
             } catch {
@@ -99,11 +97,11 @@ private struct PilotPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Phrabit   本人用テスト").font(.title2.bold())
             if ended {
-                Text("確認を終了しました。再度試すにはアプリを終了して開き直してください。")
+                Text("確認を終了しました。")
                 Spacer()
             } else if !started {
-                Text("専用の検証環境で、初回登録・再認証・固定文の表示を試します。音声や保存済みの内容は使いません。")
-                Text("Vercelにログイン後、Appleの端末確認を使います。検証先にはキー指紋、署名などの確認情報と「こんにちは」だけを送ります。実際のAI翻訳は行いません。")
+                Text(PilotSentence.text).font(.headline)
+                Text("Vercelにログイン後、登録済みのキーで端末を確認します。検証先にキー指紋と署名を送り、上の例文だけをOpenAIに送って中国語に翻訳します。録音や保存フレーズの送信はしません。")
                 Toggle("日本国内にいる成人のテスト担当者本人として、この確認に同意します", isOn: $consent)
                 Button("本人用の検証先を開く") {
                     started = true
@@ -121,13 +119,10 @@ private struct PilotPanel: View {
                 if browser.ready {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            if session.fingerprint.isEmpty {
-                                Button("検証用のキー指紋を確認") { session.prepare() }
-                            }
-                            Text(session.message)
-                            if !session.fingerprint.isEmpty {
-                                Text(session.fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
-                                Button("登録・再確認して「こんにちは」を試す") { session.check() }
+                            Text(PilotSentence.text).font(.headline)
+                            Text(session.message).textSelection(.enabled)
+                            if !session.attempted {
+                                Button("端末を確認し、例文をOpenAIで1回翻訳") { session.check() }
                             }
                             if session.busy { ProgressView() }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -136,7 +131,9 @@ private struct PilotPanel: View {
                     Text(session.message).font(.footnote)
                 }
                 HStack {
-                    Button("接続し直す") { browser.open() }.disabled(session.busy)
+                    if !session.attempted {
+                        Button("接続し直す") { browser.open() }.disabled(session.busy)
+                    }
                     Spacer()
                     Button("終了") { session.end(); ended = true }
                 }

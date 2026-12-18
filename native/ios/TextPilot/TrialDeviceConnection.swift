@@ -18,8 +18,8 @@ final class TrialDeviceConnection {
         self.eligibility = eligibility
         let api = GuestCheckJSONAPI { route, body in
             try Task.checkCancellation()
-            guard Self.eligible(eligibility()), body.count <= 34000 else { throw TrialIssue.unavailable }
-            let status = route == .register ? 201 : 200
+            guard route != .register, Self.eligible(eligibility()), body.count <= 2048 else { throw TrialIssue.unavailable }
+            let status = 200
             let reply = try await browser.send(route.rawValue, body: body, headers: [:], expected: status)
             return .init(status: status, body: reply)
         }
@@ -30,11 +30,6 @@ final class TrialDeviceConnection {
         value.textConsent && value.ageAllowed && value.regionAllowed && value.connected
     }
 
-    func prepareFingerprint() async throws -> String {
-        guard !busy, Self.eligible(eligibility()) else { throw TrialIssue.unavailable }
-        return try await flow.prepare()
-    }
-
     func invalidate() {
         revision = UUID()
         confirmed = nil
@@ -42,18 +37,15 @@ final class TrialDeviceConnection {
     }
 
     func confirmPreparedDevice() async throws {
-        guard !busy, Self.eligible(eligibility()), let key = try store.read() else { throw TrialIssue.unavailable }
+        guard !busy, Self.eligible(eligibility()) else { throw TrialIssue.unavailable }
+        guard let key = try store.read(), key.phase == .registered else {
+            throw GuestDeviceCheckError.unsupportedKeyState
+        }
         busy = true
         defer { busy = false }
         invalidate()
         let ticket = revision
-        if key.phase == .allocated {
-            _ = try await flow.registeredKeyForTranslation {
-                self.revision == ticket && Self.eligible(self.eligibility())
-            }
-        }
-        guard revision == ticket, Self.eligible(eligibility()) else { throw TrialIssue.unavailable }
-        try await flow.confirm()
+        try await flow.confirm(registeredOnly: true)
         try Task.checkCancellation()
         guard revision == ticket, Self.eligible(eligibility()), let saved = try store.read(),
               saved.phase == .registered, saved.identifier == key.identifier else { throw TrialIssue.unavailable }

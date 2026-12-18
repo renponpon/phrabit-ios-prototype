@@ -103,7 +103,7 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         Task {
             guard token == revision, web.url == page else { return }
             let valid = try? await web.callAsyncJavaScript(
-                "return location.href === expected && !!document.getElementById('phrabit-device-mock-v1')",
+                "return location.href === expected && !!document.getElementById('phrabit-fixed-zh-once-v1')",
                 arguments: ["expected": page.absoluteString], in: nil, contentWorld: world)
             guard token == revision, web.url == page else { return }
             ready = valid as? Bool == true
@@ -132,7 +132,7 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func send(_ path: String, body: Data, headers: [String:String], expected: Int) async throws -> Data {
         try Task.checkCancellation()
         guard ready, let page, web.url == page, !web.isLoading else { throw Failure.login }
-        guard (1...34000).contains(body.count), let value = String(data: body, encoding: .utf8) else {
+        guard (1...2048).contains(body.count), let value = String(data: body, encoding: .utf8) else {
             throw Failure.unexpected
         }
         let token = revision
@@ -149,18 +149,19 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     private static let exchange = #"""
-    if (location.href !== expected || !document.getElementById("phrabit-device-mock-v1") ||
-        !["/api/ios/guest/challenge","/api/ios/guest/register","/api/ios/guest/device-check",
+    if (location.href !== expected || !document.getElementById("phrabit-fixed-zh-once-v1") ||
+        !["/api/ios/guest/challenge","/api/ios/guest/device-check",
           "/api/beta/challenge","/api/beta/translate"].includes(path)) throw Error("origin");
     const payload = JSON.parse(body);
     const fields = Object.keys(payload).sort().join();
     const allowed = path === "/api/beta/translate" ? "language,requestId,text" :
         path === "/api/beta/challenge" ? "requestId" :
         path.endsWith("/challenge") ? "keyHash,purpose" : "challengeId,keyHash,proof";
-    if (fields !== allowed) throw Error("fields");
+    if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
+        throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
     if (path === "/api/beta/translate") {
-        if (payload.text !== "こんにちは" || !["zh","traditional","en"].includes(payload.language) ||
+        if (payload.text !== "この授業は途中からでも参加できますか？" || payload.language !== "zh" ||
             !/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"]) ||
             !/^[a-zA-Z0-9+/]{1,1366}={0,2}$/.test(headers["X-Device-Proof"] ?? "")) throw Error("sample");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
@@ -169,7 +170,7 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     const target = new URL(path, expected).href;
     const result = await fetch(target, {method:"POST", body, headers:outgoing, mode:"same-origin",
         credentials:"same-origin", redirect:"error", cache:"no-store", referrerPolicy:"no-referrer",
-        signal:AbortSignal.timeout(12000)});
+        signal:AbortSignal.timeout(path === "/api/beta/translate" ? 20000 : 12000)});
     if (result.url !== target || result.redirected || result.headers.get("content-type")?.split(";")[0] !== "application/json")
         throw Error("response");
     const reader = result.body.getReader();

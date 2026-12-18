@@ -66,11 +66,21 @@ struct PilotChecks {
                 return .init(status: 200, body: Data(#"{"status":"verified"}"#.utf8))
             }
         }
-        for _ in 0..<2 {
+        let empty = GuestDeviceCheckFlow(provider: device, keyStore: device, api: api)
+        do {
+            try await empty.confirm(registeredOnly: true)
+            preconditionFailure("Missing key must not be accepted")
+        } catch GuestDeviceCheckError.unsupportedKeyState {}
+        precondition(device.allocations == 0 && device.registrations == 0)
+        for index in 0..<2 {
             let flow = GuestDeviceCheckFlow(provider: device, keyStore: device, api: api)
-            _ = try await flow.prepare()
-            _ = try await flow.registeredKeyForTranslation { true }
-            try await flow.confirm()
+            if index == 0 {
+                _ = try await flow.prepare()
+                _ = try await flow.registeredKeyForTranslation { true }
+                try await flow.confirm()
+            } else {
+                try await flow.confirm(registeredOnly: true)
+            }
         }
         precondition(device.allocations == 1 && device.registrations == 1 && confirmations == 2)
         var allowed = true
@@ -83,20 +93,20 @@ struct PilotChecks {
             if url.path == "/api/beta/challenge" {
                 return try JSONEncoder().encode(["requestId":request,"nonce":nonce])
             }
-            precondition(url.path == "/api/beta/translate" && body["text"] == "こんにちは")
+            precondition(url.path == "/api/beta/translate" && body["text"] == PilotSentence.text)
             precondition(headers["X-Device-Challenge"] == nonce && headers["X-Device-Proof"] == "Ag==")
-            return try JSONEncoder().encode(["requestId":request,"text":"你好！","reading":"nǐ hǎo"])
+            return try JSONEncoder().encode(["requestId":request,"text":"这节课可以中途参加吗？","reading":"Zhè jié kè kě yǐ zhōng tú cān jiā ma?"])
         }, sign: { digest in
             try await device.generateAssertion(device.saved!.identifier, clientDataHash: digest)
         })
         let service = TrialVerifiedTextService(gateway: gateway) {
             TrialTextAccess(textConsent: allowed, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
         }
-        let request = TrialTextRequest(text: "こんにちは", language: "zh")
+        let request = TrialTextRequest(text: PilotSentence.text, language: "zh")
         let blocked = try? await service.translate(TrialTextRequest(text: "別の文", language: "zh"))
         precondition(blocked == nil && attempts == 0)
         let result = try await service.translate(request)
-        precondition(result.text == "你好！" && result.reading == "nǐ hǎo")
+        precondition(result.text == "这节课可以中途参加吗？" && result.reading == "Zhè jié kè kě yǐ zhōng tú cān jiā ma?")
         allowed = false
         let denied = try? await service.translate(request)
         precondition(denied == nil && attempts == 2)
