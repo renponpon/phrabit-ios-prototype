@@ -1,0 +1,57 @@
+name: iPhone text pilot - unsigned
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Full reviewed main SHA
+        type: string
+        required: true
+      confirm_unsigned:
+        description: 署名なしビルドと模擬テストのみ
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ inputs.confirm_unsigned && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test browser transport and mock signing configuration
+        run: |
+          set -euo pipefail
+          node --test scripts/text-pilot.test.mjs scripts/offline-beta.test.mjs
+          python3 -B -m unittest discover -s scripts -p test_text_pilot_profile.py
+      - name: Exercise registration, reauthentication and mock text
+        working-directory: native/ios/TextPilot
+        run: |
+          set -euo pipefail
+          guest=../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest
+          xcrun swiftc -swift-version 5 -parse-as-library -D PHRABIT_TEXT_PILOT \
+            "$guest/GuestDeviceCheckFlow.swift" "$guest/GuestCheckJSONAPI.swift" \
+            PilotBrowser.swift ../OfflineTrial/TrialSession.swift PilotChecks.swift -o "$RUNNER_TEMP/pilot"
+          "$RUNNER_TEMP/pilot"
+      - name: Build isolated iPhone pilot without signing
+        working-directory: native/ios/TextPilot
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          xcodegen generate --spec project.yml
+          derived="$RUNNER_TEMP/unsigned-pilot"
+          xcodebuild -project PhrabitTextPilot.xcodeproj -scheme PhrabitTextPilot -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PROVISIONING_PROFILE_SPECIFIER= \
+            PILOT_PREVIEW_HOST=invalid.example build
+          app="$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"
+          test ! -e "$app/_CodeSignature"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/PlugIns"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.phrabit.accounts
+          test "$(plutil -extract PhrabitTextPilotHost raw "$app/Info.plist")" = invalid.example
+          if plutil -p "$app/Info.plist" | grep -Eq 'NSMicrophoneUsageDescription|NSSpeechRecognitionUsageDescription'; then exit 1; fi

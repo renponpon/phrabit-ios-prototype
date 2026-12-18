@@ -1,4 +1,7 @@
 enum GuestAttestKeyScope: String {
+    #if PHRABIT_TEXT_PILOT
+    case textPilot = "com.phrabit.accounts.terra-device.v1"
+    #endif
     case existingDeviceCheck = "com.phrabit.app.guest-device-check.v1"
     case firstEnrollmentProbe = "com.phrabit.app.guest-first-enrollment.v1"
     #if PHRABIT_STORE_CANDIDATE

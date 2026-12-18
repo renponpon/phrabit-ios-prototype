@@ -1,0 +1,45 @@
+name: PhrabitTextPilot
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: ja
+targets:
+  PhrabitTextPilot:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: TextPilot.xcconfig
+      Release: TextPilot.xcconfig
+    sources:
+      - PilotApp.swift
+      - PilotBrowser.swift
+      - TrialDeviceConnection.swift
+      - ../OfflineTrial/TrialSession.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift
+      - ../PhrabitCapture/App/Assets.xcassets
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Pilot-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit 接続確認
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+schemes:
+  PhrabitTextPilot:
+    build:
+      targets:
+        PhrabitTextPilot: all

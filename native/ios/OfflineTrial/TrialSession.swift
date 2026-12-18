@@ -2,6 +2,11 @@ import Foundation
 #if os(macOS) || PHRABIT_TEXT_PILOT
 import CryptoKit
 #endif
+#if PHRABIT_TEXT_PILOT
+enum TrialIssue: Error {
+    case unavailable, response, input
+}
+#else
 import SwiftUI
 import Translation
 #if os(iOS)
@@ -28,6 +33,8 @@ protocol TrialTranslation {
     func translate(_ text: String, target: LabTarget) async throws -> String
     func reset()
 }
+
+#endif
 
 struct TrialTextRequest: Encodable, Sendable {
     let requestId = UUID().uuidString.lowercased()
@@ -79,21 +86,28 @@ struct TrialTextGateway {
     let sign: (Data) async throws -> Data
     let deliver: (Data, String, String) async throws -> Data
 
-    static func pilot(host: String, sign: @escaping (Data) async throws -> Data) throws -> Self {
+    typealias Exchange = @MainActor (URL, Data, [String:String]) async throws -> Data
+
+    static func pilot(host: String, exchange: @escaping Exchange, sign: @escaping (Data) async throws -> Data) throws -> Self {
         guard host.range(of: #"\Aphrabit-text-pilot-[a-z0-9]{6,16}-[a-z0-9-]+\.vercel\.app\z"#,
                          options: .regularExpression) != nil, host.utf8.count <= 74,
               let origin = URL(string: "https://" + host), origin.host == host else { throw TrialIssue.unavailable }
         return Self(challenge: { requestID in
             struct Reply: Decodable { let requestId: String; let nonce: String }
             let body = try JSONEncoder().encode(["requestId": requestID])
-            let result = try await post(origin.appending(path: "api/beta/challenge"), body: body, headers: [:])
+            let result = try await exchange(origin.appending(path: "api/beta/challenge"), body, [:])
             let reply = try JSONDecoder().decode(Reply.self, from: result)
             guard reply.requestId == requestID else { throw TrialIssue.response }
             return reply.nonce
         }, sign: sign, deliver: { body, nonce, proof in
-            try await post(origin.appending(path: String(path.dropFirst())), body: body,
-                           headers: ["X-Device-Challenge": nonce, "X-Device-Proof": proof])
+            try await exchange(origin.appending(path: String(path.dropFirst())), body,
+                               ["X-Device-Challenge": nonce, "X-Device-Proof": proof])
         })
+    }
+
+    #if os(macOS) && !PHRABIT_TEXT_PILOT
+    static func pilot(host: String, sign: @escaping (Data) async throws -> Data) throws -> Self {
+        try pilot(host: host, exchange: { try await post($0, body: $1, headers: $2) }, sign: sign)
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -103,7 +117,7 @@ struct TrialTextGateway {
         }
     }
 
-    private static func post(_ url: URL, body: Data, headers: [String:String]) async throws -> Data {
+    static func post(_ url: URL, body: Data, headers: [String:String], expectedStatus: Int = 200) async throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -118,7 +132,7 @@ struct TrialTextGateway {
         request.httpBody = body
         try Task.checkCancellation()
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+        guard let http = response as? HTTPURLResponse, http.statusCode == expectedStatus, http.url == url,
               http.mimeType == "application/json", http.expectedContentLength <= 8192 else { throw TrialIssue.response }
         var data = Data()
         for try await byte in bytes {
@@ -127,6 +141,7 @@ struct TrialTextGateway {
         }
         return data
     }
+    #endif
 }
 
 @MainActor
@@ -147,6 +162,9 @@ final class TrialVerifiedTextService: TrialTextService {
 
     func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
         try checkAccess()
+        #if PHRABIT_TEXT_PILOT
+        guard request.text == "こんにちは", request.language == "zh" else { throw TrialIssue.input }
+        #endif
         guard ["zh", "traditional", "en"].contains(request.language),
               (1...500).contains(request.text.utf16.count),
               request.text == request.text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -177,6 +195,7 @@ final class TrialVerifiedTextService: TrialTextService {
 
 #endif
 
+#if !PHRABIT_TEXT_PILOT
 @MainActor
 enum TrialLaunch {
     static let optIn = "OfflineTrial.allowQuickCapture"
@@ -785,3 +804,4 @@ final class TrialSession: ObservableObject {
         update { $0.grade(id, grade, now: Date()) }
     }
 }
+#endif
