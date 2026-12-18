@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftUI
 
 @MainActor
@@ -218,6 +219,60 @@ struct TrialChecks {
         precondition(settings.string(forKey: "OfflineTrial.target") == previousTarget)
     }
 
+    private static func checkGateway() async throws {
+        for invalidHost in ["localhost", "phrabit.com", "https://example.invalid",
+                            "phrabit-text-pilot-abcdef-demo.vercel.app.example.invalid"] {
+            let refused = try? TrialTextGateway.pilot(host: invalidHost, sign: { _ in throw TrialIssue.unavailable })
+            precondition(refused == nil)
+        }
+        _ = try TrialTextGateway.pilot(host: "phrabit-text-pilot-abcdef-demo.vercel.app",
+                                       sign: { _ in throw TrialIssue.unavailable })
+        var approved = true
+        var revokeOnSign = false
+        var badNonce = false
+        var challenges = 0
+        var deliveries = 0
+        var signed: Data?
+        let request = TrialTextRequest(text: "こんにちは", language: "zh")
+        let challenge = String(repeating: "ab", count: 32)
+        let gateway = TrialTextGateway(challenge: { id in
+            challenges += 1
+            precondition(id == request.requestId)
+            return badNonce ? "invalid" : challenge
+        }, sign: { hash in
+            signed = hash
+            if revokeOnSign { approved = false }
+            return Data([1, 2, 3])
+        }, deliver: { body, nonce, proof in
+            deliveries += 1
+            precondition(nonce == challenge && proof == "AQID")
+            let json = try JSONDecoder().decode([String:String].self, from: body)
+            precondition(json == ["requestId": request.requestId, "text": "こんにちは", "language": "zh"])
+            let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+            let payload = "phrabit-owner-text-v1\nPOST\n/api/beta/translate\n\(request.requestId)\n\(nonce)\n\(digest)"
+            precondition(signed == Data(SHA256.hash(data: Data(payload.utf8))))
+            return try JSONEncoder().encode(["requestId": request.requestId, "text": "你好！", "reading": "nǐ hǎo"])
+        })
+        let service = TrialVerifiedTextService(gateway: gateway) {
+            TrialTextAccess(textConsent: approved, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
+        }
+        let answer = try await service.translate(request)
+        precondition(answer.text == "你好！" && deliveries == 1)
+        revokeOnSign = true
+        let revoked = try? await service.translate(request)
+        precondition(revoked == nil && deliveries == 1)
+        let refused = try? await service.translate(request)
+        precondition(refused == nil && challenges == 2)
+        badNonce = true
+        approved = true
+        signed = nil
+        let malformed = try? await service.translate(request)
+        precondition(malformed == nil && deliveries == 1 && signed == nil)
+        precondition(!TrialTextResult(requestId: "sample", text: "こんにちは", reading: nil).isValid(for: "zh"))
+        precondition(!TrialTextResult(requestId: "sample", text: "你好", reading: "nǐ\nhǎo").isValid(for: "zh"))
+        precondition(!TrialTextResult(requestId: "sample", text: "你好", reading: nil).isValid(for: "en"))
+    }
+
     private static func checkRouting(resources: URL, directory: URL, settings: UserDefaults) async throws {
         let service = TrialFakeService()
         let apple = TrialFakeTranslator()
@@ -260,8 +315,27 @@ struct TrialChecks {
 
         apple.installed = true
         apple.output = "您好！"
-        session.edit("こんにちは")
         let allowed = service.access
+        precondition(!session.onlineEnabled && session.offersOnline)
+        session.edit("こんにちは")
+        session.submit()
+        try await eventually { session.idle }
+        precondition(session.answer?.text == apple.output && service.requests.isEmpty)
+        session.enableOnline(true)
+        mic.transcript = "音声の内容です"
+        session.beginVoice()
+        try await eventually { session.phase == .recording }
+        session.finishVoice(automatic: true)
+        try await eventually { session.idle }
+        precondition(session.localInputOnly && session.resultRoute == "端末内")
+        session.edit("音声の内容です。")
+        session.submit()
+        try await eventually { session.idle }
+        precondition(service.requests.isEmpty && !session.manualOnline)
+        session.edit("")
+        session.edit("こんにちは")
+        precondition(session.manualOnline && apple.inputs.count == 3)
+        apple.inputs.removeAll()
         for missing in 0..<5 {
             service.access = TrialTextAccess(textConsent: missing != 0, deviceVerified: missing != 1,
                                            regionAllowed: missing != 2, ageAllowed: missing != 3, connected: missing != 4)
@@ -273,21 +347,35 @@ struct TrialChecks {
         session.submit()
         try await eventually { session.idle }
         precondition(session.answer?.text == "你好！" && session.answer?.reading == "nǐ hǎo")
-        precondition(service.requests.count == 1 && apple.inputs.count == 5)
+        precondition(service.requests.count == 1 && apple.inputs.count == 5 && session.resultRoute == "Terra")
         for mode in [TrialFakeService.Mode.unrelated, .failure] {
             service.mode = mode
             session.submit()
             try await eventually { session.idle }
-            precondition(session.answer?.text == apple.output)
+            precondition(session.answer?.text == apple.output && session.resultRoute == "端末内に切り替え")
         }
         service.mode = .delayed
         session.submit()
         try await eventually { service.requests.count == 4 }
-        session.cancel()
+        session.enableOnline(false)
         try await eventually { service.cancelled }
         precondition(session.answer == nil && apple.inputs.count == 7)
+        session.enableOnline(true)
+        session.scene(.background)
+        precondition(!session.onlineEnabled && !session.manualOnline)
         precondition(Set(service.requests.map(\.requestId)).count == 4)
         precondition(service.requests.allSatisfy { $0.text == "こんにちは" && $0.language == "zh" })
+        session.scene(.active)
+        session.enableOnline(true)
+        session.edit("今日は遠慮しておきます。")
+        session.submit()
+        try await eventually { session.idle }
+        precondition(session.resultRoute == "端末内" && service.requests.count == 4)
+        session.selectExample(session.examples()[0])
+        precondition(!session.manualOnline && session.resultRoute == nil)
+        session.submit()
+        try await eventually { session.idle }
+        precondition(service.requests.count == 4)
     }
 
     static func main() async throws {
@@ -318,6 +406,7 @@ struct TrialChecks {
         unsafe.choose(1)
         precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
+        try await checkGateway()
         try await checkRouting(resources: resources, directory: root.appendingPathComponent("Router"), settings: settings)
         try await checkMeasurement(rules, resources: resources, directory: directory, settings: settings)
         precondition(!manager.fileExists(atPath: directory.path))

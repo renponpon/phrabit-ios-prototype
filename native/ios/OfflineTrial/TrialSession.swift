@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS) || PHRABIT_TEXT_PILOT
+import CryptoKit
+#endif
 import SwiftUI
 import Translation
 #if os(iOS)
@@ -36,6 +39,20 @@ struct TrialTextResult: Decodable, Sendable {
     let requestId: String
     let text: String
     let reading: String?
+
+    func isValid(for language: String) -> Bool {
+        guard (1...512).contains(text.utf16.count),
+              text.range(of: #"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Hiragana}\p{Katakana}]"#, options: .regularExpression) == nil
+        else { return false }
+        let hasHan = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        if language == "en" {
+            return !hasHan && reading == nil && text.range(of: "[A-Za-z]", options: .regularExpression) != nil
+        }
+        guard hasHan, language == "zh" || language == "traditional" else { return false }
+        guard let reading else { return true }
+        return (1...512).contains(reading.utf16.count) &&
+            reading.range(of: #"[^a-züāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ\p{P} ]"#, options: [.regularExpression, .caseInsensitive]) == nil
+    }
 }
 
 struct TrialTextAccess: Equatable {
@@ -53,6 +70,112 @@ protocol TrialTextService: AnyObject {
     var access: TrialTextAccess { get }
     func translate(_ request: TrialTextRequest) async throws -> TrialTextResult
 }
+
+#if os(macOS) || PHRABIT_TEXT_PILOT
+@MainActor
+struct TrialTextGateway {
+    static let path = "/api/beta/translate"
+    let challenge: (String) async throws -> String
+    let sign: (Data) async throws -> Data
+    let deliver: (Data, String, String) async throws -> Data
+
+    static func pilot(host: String, sign: @escaping (Data) async throws -> Data) throws -> Self {
+        guard host.range(of: #"\Aphrabit-text-pilot-[a-z0-9]{6,16}-[a-z0-9-]+\.vercel\.app\z"#,
+                         options: .regularExpression) != nil, host.utf8.count <= 74,
+              let origin = URL(string: "https://" + host), origin.host == host else { throw TrialIssue.unavailable }
+        return Self(challenge: { requestID in
+            struct Reply: Decodable { let requestId: String; let nonce: String }
+            let body = try JSONEncoder().encode(["requestId": requestID])
+            let result = try await post(origin.appending(path: "api/beta/challenge"), body: body, headers: [:])
+            let reply = try JSONDecoder().decode(Reply.self, from: result)
+            guard reply.requestId == requestID else { throw TrialIssue.response }
+            return reply.nonce
+        }, sign: sign, deliver: { body, nonce, proof in
+            try await post(origin.appending(path: String(path.dropFirst())), body: body,
+                           headers: ["X-Device-Challenge": nonce, "X-Device-Proof": proof])
+        })
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func post(_ url: URL, body: Data, headers: [String:String]) async throws -> Data {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = 6
+        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "POST"
+        request.allHTTPHeaderFields = headers
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        try Task.checkCancellation()
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+              http.mimeType == "application/json", http.expectedContentLength <= 8192 else { throw TrialIssue.response }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 8192 else { throw TrialIssue.response }
+            data.append(byte)
+        }
+        return data
+    }
+}
+
+@MainActor
+final class TrialVerifiedTextService: TrialTextService {
+    private let gateway: TrialTextGateway
+    private let currentAccess: () -> TrialTextAccess
+    var access: TrialTextAccess { currentAccess() }
+
+    init(gateway: TrialTextGateway, currentAccess: @escaping () -> TrialTextAccess) {
+        self.gateway = gateway
+        self.currentAccess = currentAccess
+    }
+
+    private func checkAccess() throws {
+        try Task.checkCancellation()
+        guard access.permitted else { throw TrialIssue.unavailable }
+    }
+
+    func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
+        try checkAccess()
+        guard ["zh", "traditional", "en"].contains(request.language),
+              (1...500).contains(request.text.utf16.count),
+              request.text == request.text.trimmingCharacters(in: .whitespacesAndNewlines),
+              request.text.range(of: #"[\p{Cc}\p{Cf}]"#, options: .regularExpression) == nil
+        else { throw TrialIssue.input }
+        let body = try JSONEncoder().encode(request)
+        guard body.count <= 2048 else { throw TrialIssue.input }
+        let nonce = try await gateway.challenge(request.requestId)
+        try checkAccess()
+        guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw TrialIssue.response }
+        let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let payload = ["phrabit-owner-text-v1", "POST", TrialTextGateway.path, request.requestId, nonce, digest]
+            .joined(separator: "\n")
+        let signature = try await gateway.sign(Data(SHA256.hash(data: Data(payload.utf8))))
+        try checkAccess()
+        guard (1...1024).contains(signature.count) else { throw TrialIssue.response }
+        let data = try await gateway.deliver(body, nonce, signature.base64EncodedString())
+        try checkAccess()
+        guard (1...8192).contains(data.count) else { throw TrialIssue.response }
+        let result = try JSONDecoder().decode(TrialTextResult.self, from: data)
+        guard result.requestId == request.requestId, result.isValid(for: request.language) else {
+            throw TrialIssue.response
+        }
+        return result
+    }
+}
+
+#endif
 
 @MainActor
 enum TrialLaunch {
@@ -100,6 +223,10 @@ final class TrialSession: ObservableObject {
     @Published private(set) var tab = TrialTab.home
     @Published private(set) var target = LabTarget.zh
     @Published private(set) var input = ""
+    @Published private(set) var onlineEnabled = false
+    @Published private(set) var onlineInFlight = false
+    @Published private(set) var resultRoute: String?
+    @Published private(set) var localInputOnly = false
     @Published private(set) var phase = Phase.idle
     @Published private(set) var answer: TrialAnswer?
     @Published private(set) var deck: TrialDeck?
@@ -187,6 +314,20 @@ final class TrialSession: ObservableObject {
 
     var idle: Bool { phase == .idle }
 
+    var offersOnline: Bool { textService != nil && !checkOnly }
+    var manualOnline: Bool { offersOnline && onlineEnabled && !localInputOnly }
+
+    func enableOnline(_ enabled: Bool) {
+        guard offersOnline else { return }
+        if enabled {
+            guard active, idle else { return }
+            onlineEnabled = true
+        } else {
+            onlineEnabled = false
+            if onlineInFlight { cancel() }
+        }
+    }
+
     var isSaved: Bool {
         guard let answer, answer.confirmed, let deck else { return false }
         return deck.cards.contains {
@@ -204,9 +345,12 @@ final class TrialSession: ObservableObject {
             return
         }
         if state == .background {
+            onlineEnabled = false
             if !idle { cancel("画面を離れたため処理を中止しました。") }
             translator.reset()
             TrialLaunch.clear()
+        } else if !active && onlineInFlight {
+            cancel("画面を離れたためオンライン翻訳を中止しました。")
         } else if !active && (phase == .recording || phase == .recognizing) {
             cancel("録音を破棄しました。")
         } else if active {
@@ -259,11 +403,13 @@ final class TrialSession: ObservableObject {
 
     func edit(_ source: String) {
         guard idle, source != input else { return }
+        if source.isEmpty { localInputOnly = false }
         input = source
         clearResult()
     }
 
     private func clearResult() {
+        resultRoute = nil
         stopPlayback()
         example = nil
         retryText = nil
@@ -283,6 +429,7 @@ final class TrialSession: ObservableObject {
         guard idle, active, tab == .home, examples().contains(phrase) else { return }
         clearResult()
         input = phrase.source
+        localInputOnly = true
         example = phrase
         let reading = phrase.reading.map { LabDecision.Pinyin(text: $0, changes: 0, uncertain: []) }
         let decision = LabDecision(topic: nil, prompt: nil, options: [], reading: reading)
@@ -294,6 +441,7 @@ final class TrialSession: ObservableObject {
         guard idle, let retryText else { return }
         clearResult()
         input = retryText
+        localInputOnly = true
     }
 
     private func check(_ ticket: UUID) throws {
@@ -303,6 +451,7 @@ final class TrialSession: ObservableObject {
     }
 
     private func complete(_ status: String) {
+        onlineInFlight = false
         if let pending = measurement {
             measurement = nil
             if pending.offline() {
@@ -482,7 +631,10 @@ final class TrialSession: ObservableObject {
             let text = try await speech.recognize()
             try check(ticket)
             let clean = try normalized(text)
-            if input.isEmpty { input = clean }
+            if input.isEmpty {
+                input = clean
+                localInputOnly = true
+            }
             do {
                 try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
             } catch {
@@ -511,7 +663,9 @@ final class TrialSession: ObservableObject {
     }
 
     private func onlineAnswer(_ source: String, rules: TrialRules, ticket: UUID) async throws -> TrialAnswer? {
-        guard let textService, textService.access.permitted else { return nil }
+        guard active, manualOnline, let textService, textService.access.permitted else { return nil }
+        onlineInFlight = true
+        defer { if current == ticket { onlineInFlight = false } }
         let request = TrialTextRequest(text: source, language: target.rawValue)
         do {
             let result = try await withThrowingTaskGroup(of: TrialTextResult.self) { group in
@@ -529,9 +683,8 @@ final class TrialSession: ObservableObject {
                 return first
             }
             try check(ticket)
-            guard textService.access.permitted, result.requestId == request.requestId,
-                  result.text.utf16.count <= 512, !result.text.contains(where: \.isNewline),
-                  (result.reading?.utf16.count ?? 0) <= 512 else { return nil }
+            guard active, manualOnline, textService.access.permitted, result.requestId == request.requestId,
+                  result.isValid(for: request.language) else { return nil }
             let answer = try rules.review(source, language: request.language, translation: result.text,
                                           suppliedReading: result.reading)
             return answer.confirmed ? answer : nil
@@ -548,15 +701,19 @@ final class TrialSession: ObservableObject {
         let began = ContinuousClock.now
         guard let rules else { throw TrialIssue.rules }
         let reviewed: TrialAnswer
+        let route: String
         if !checkOnly, let local = try rules.localAnswer(source, language: target.rawValue) {
             reviewed = local
-        } else if let online = try await onlineAnswer(source, rules: rules, ticket: ticket) {
+            route = "端末内"
+        } else if stopped == nil, let online = try await onlineAnswer(source, rules: rules, ticket: ticket) {
             reviewed = online
+            route = "Terra"
         } else {
             try check(ticket)
             let result = try await translator.translate(source, target: target)
             try check(ticket)
             reviewed = try rules.review(source, language: target.rawValue, translation: result)
+            route = stopped == nil && manualOnline ? "端末内に切り替え" : "端末内"
         }
         try check(ticket)
         let end = ContinuousClock.now
@@ -576,8 +733,10 @@ final class TrialSession: ObservableObject {
         }
         automaticStop = automatic
         example = nil
+        if stopped != nil { localInputOnly = true }
         input = source
         answer = reviewed
+        resultRoute = offersOnline ? route : nil
         complete("")
     }
 

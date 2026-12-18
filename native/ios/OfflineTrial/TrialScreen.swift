@@ -77,7 +77,7 @@ struct TrialScreen: View {
             Text("フレービット").font(.caption).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
             Button { model.presented = .setup } label: {
-                Text("端末内").font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
+                Text(model.onlineEnabled ? "手入力オンライン" : "端末内").font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
                     .foregroundStyle(Color.mist).background(Color.panel, in: Capsule())
             }.disabled(!model.idle)
             Button { model.presented = .setup } label: {
@@ -135,6 +135,17 @@ private struct TrialSetup: View {
     var body: some View {
         NavigationStack {
             List {
+                if model.offersOnline {
+                    Section {
+                        Toggle("手入力のオンライン翻訳を許可", isOn: Binding(
+                            get: { model.onlineEnabled }, set: { model.enableOnline($0) }
+                        )).disabled(!model.idle)
+                    } header: {
+                        Text("本人用テスト・今回のみ")
+                    } footer: {
+                        Text("オンにして「送信して翻訳」を押すと、入力文と翻訳先をPhrabitの検証サーバー経由でOpenAIに送ります。個人情報は入力しないでください。録音とその認識文、保存履歴は送りません。画面を離れてバックグラウンドに入るとオフに戻ります。")
+                    }
+                }
                 Section {
                     TrialLanguage(model: model)
                     Button(model.target.title + "と音声認識を準備") { model.prepareLanguage(withVoice: true) }
@@ -145,7 +156,7 @@ private struct TrialSetup: View {
                 } header: {
                     Text("初回のみ・通信できる場所で")
                 } footer: {
-                    Text("最初は使う言語だけで十分です。準備だけでは録音しません。音声認識と翻訳は端末内で行います。")
+                    Text("最初は使う言語だけで十分です。準備だけでは録音しません。音声認識と音声からの翻訳は端末内で行います。")
                 }.disabled(!model.idle)
                 if !model.idle {
                     ProgressView(model.message.isEmpty ? model.phase.rawValue : model.message)
@@ -159,7 +170,7 @@ private struct TrialSetup: View {
                 }
                 Section("Phrabit β") {
                     Text("中国語の読みは普通話です。訳と読みは候補なので、大切な内容は相手にも確認してください。")
-                    Text("自由入力はAppleの端末内翻訳、例文はあらかじめ用意した教材です。")
+                    Text("通常は端末内で翻訳します。例文はあらかじめ用意した教材です。")
                     Text("追加したカードと練習記録はこの端末だけに保存されます。普段のPhrabitとの同期やバックアップはありません。")
                 }.font(.footnote)
             }
@@ -266,13 +277,15 @@ private struct TrialHome: View {
                         ProgressView(value: seconds, total: 14.8)
                     }
                 } else if !model.idle {
-                    ProgressView(model.phase.rawValue).font(.footnote)
+                    ProgressView(model.onlineInFlight ? "オンラインで翻訳中…" : model.phase.rawValue).font(.footnote)
+                } else if model.onlineEnabled && model.localInputOnly {
+                    Text("この文は端末内で翻訳します。新しく入力するときは「消去」を押してください。").font(.footnote)
                 }
             }.padding(20)
             HStack(spacing: 0) {
                 if model.idle {
                     action("例文", "text.bubble") { editing = false; model.presented = .examples }
-                    action("翻訳", "paperplane") { editing = false; model.submit() }
+                    action(model.manualOnline ? "送信して翻訳" : "翻訳", "paperplane") { editing = false; model.submit() }
                         .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     action("音声", "mic") { editing = false; model.beginVoice() }
                 } else {
@@ -307,6 +320,7 @@ struct TrialResult: View {
             if model.automaticStop { Text("14.8秒で自動停止しました。").font(.footnote) }
             HStack {
                 Text(model.target.title + (model.example == nil ? "" : "・例文")).font(.footnote.bold()).foregroundStyle(Color.mist)
+                if let route = model.resultRoute { Text(route).font(.caption).foregroundStyle(Color.mist) }
                 Spacer()
                 if !model.checkOnly, answer.confirmed {
                     Button { model.play(answer.text) } label: {
