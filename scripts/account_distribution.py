@@ -125,13 +125,14 @@ def sign(temp, package):
     print("Verified internal-only account build " + version)
 
 
-def sign_pilot_package(temp, package, team, create_archive):
+def sign_pilot_package(temp, package, team, create_archive, *, verify_profile=None):
     certificate = temp / "distribution.p12"
     certificate.write_bytes(base64.b64decode(take("IOS_SIGNING_CERTIFICATE_BASE64"), validate=True))
     password = take("IOS_SIGNING_CERTIFICATE_PASSWORD")
     profile = temp / "accounts.mobileprovision"
     profile.write_bytes(base64.b64decode(take("IOS_ACCOUNTS_PROFILE_BASE64"), validate=True))
-    uuid = profile_uuid(plistlib.loads(run("security", "cms", "-D", "-i", profile, stage="profile decode")), team)
+    verify = profile_uuid if verify_profile is None else verify_profile
+    uuid = verify(plistlib.loads(run("security", "cms", "-D", "-i", profile, stage="profile decode")), team)
     previous = re.findall(r'"([^"]+)"', run("security", "list-keychains", "-d", "user").decode())
     require(previous, "no keychain")
     keychain = temp / "pilot.keychain-db"

@@ -1,0 +1,98 @@
+name: Text pilot - internal TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        type: string
+        required: true
+      owner_only:
+        type: boolean
+        description: Verify and request approval for the existing sole internal tester
+        required: true
+        default: false
+      owner_stamp:
+        type: string
+        required: true
+        description: Commit-bound pilot audience digest
+      config_digest:
+        type: string
+        required: true
+        description: Digest of the approved profile and preview configuration
+permissions:
+  contents: read
+concurrency:
+  group: ios-accounts-only
+  cancel-in-progress: false
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  REVIEWED_SHA: ${{ inputs.expected_commit }}
+  OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
+jobs:
+  verify:
+    if: ${{ inputs.owner_only && inputs.owner_stamp != '' && inputs.config_digest != '' && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify transport, mock registration, reauthentication and distribution boundaries
+        run: |
+          set -euo pipefail
+          node --test scripts/text-pilot.test.mjs scripts/offline-owner.test.mjs
+          python3 -B -m unittest discover -s scripts -p 'test_text_pilot_profile.py'
+          python3 -B -m unittest discover -s scripts -p 'test_*distribution.py'
+          guest=native/ios/PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest
+          xcrun swiftc -swift-version 5 -parse-as-library -D PHRABIT_TEXT_PILOT \
+            "$guest/GuestDeviceCheckFlow.swift" "$guest/GuestCheckJSONAPI.swift" \
+            native/ios/TextPilot/PilotBrowser.swift native/ios/OfflineTrial/TrialSession.swift \
+            native/ios/TextPilot/PilotChecks.swift -o "$RUNNER_TEMP/checks"
+          "$RUNNER_TEMP/checks"
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          python3 -B scripts/text_pilot_distribution.py verify
+  internal:
+    needs: verify
+    if: ${{ inputs.owner_only && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    environment: ios-testflight
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare only the text pilot
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          python3 -B scripts/text_pilot_distribution.py project
+      - name: Check the sole tester before signing
+        env:
+          OWNER_STAMP: ${{ inputs.owner_stamp }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: test "$(node scripts/offline-owner.mjs)" = "$GITHUB_SHA"
+      - name: Sign and inspect the internal-only package
+        env:
+          CONFIG_DIGEST: ${{ inputs.config_digest }}
+          IOS_TERRA_PILOT_CONFIG: ${{ secrets.IOS_TERRA_PILOT_CONFIG }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: python3 -B scripts/text_pilot_distribution.py sign
+      - name: Reconfirm the sole tester and upload only to TestFlight
+        env:
+          OWNER_STAMP: ${{ inputs.owner_stamp }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          checked="$(node scripts/offline-owner.mjs)"
+          test "$checked" = "$GITHUB_SHA"
+          CHECKED_AUDIENCE="$checked" python3 -B scripts/text_pilot_distribution.py upload
+      - name: Clean up the temporary pilot package
+        if: ${{ always() }}
+        run: python3 -B scripts/text_pilot_distribution.py clean

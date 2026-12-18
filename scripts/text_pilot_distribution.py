@@ -1,0 +1,152 @@
+import base64
+import hashlib
+import json
+import os
+import plistlib
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+from account_distribution import PilotError, export_options, require, run, sign_pilot_package, take, upload
+from offline_distribution import BLOCKED_KEYS, check_entitlements
+from text_pilot_profile import ATTEST, BUNDLE, PILOT, check_config, validate_profile
+
+
+REPO = "renponpon/phrabit-ios-prototype"
+WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
+APP = "PhrabitTextPilot"
+HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
+
+
+def context(env, stage):
+    require(stage in ("verify", "project", "sign", "upload", "clean"), "stage")
+    require(env.get("RUNNER_ENVIRONMENT") == "github-hosted" and env.get("RUNNER_ARCH") == "ARM64", "runner")
+    require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_WORKFLOW_REF") == WORKFLOW, "workflow")
+    require(env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "trigger")
+    require(env.get("OWNER_ONLY") == "true" and re.fullmatch("[0-9a-f]{40}", env.get("GITHUB_SHA", "")) and
+            env["GITHUB_SHA"] == env.get("REVIEWED_SHA"), "owner only")
+    require(not {"IOS_APP_PROFILE_BASE64", "IOS_CONTROL_PROFILE_BASE64", "IOS_ACCOUNTS_PROFILE_BASE64",
+                 "IOS_ACCOUNTS_HOST"}.intersection(env), "other app")
+    number, attempt = env["GITHUB_RUN_NUMBER"], env["GITHUB_RUN_ATTEMPT"]
+    require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
+    return str(11 + int(number)) + "." + attempt
+
+
+def configuration(encoded, digest):
+    raw = base64.b64decode(encoded, validate=True)
+    require(hashlib.sha256(raw).hexdigest() == digest, "unexpected configuration")
+    value = json.loads(raw)
+    require(set(value) == {"host", "profile", "certificate"} and re.fullmatch(HOST, value["host"]), "preview host")
+    require(re.fullmatch("[0-9a-f]{64}", value["certificate"]) and
+            4096 <= len(base64.b64decode(value["profile"], validate=True)) <= 24576, "profile configuration")
+    return value
+
+
+def check_info(info, version, host):
+    require(info["CFBundleIdentifier"] == BUNDLE == "com.phrabit.accounts" and
+            info["CFBundleExecutable"] == APP and info["UIDeviceFamily"] == [1], "pilot app")
+    require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
+    require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host), "preview host")
+    require(not (BLOCKED_KEYS | {"NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
+                                "UIFileSharingEnabled"}).intersection(info), "unexpected capability")
+
+
+def inspect(app, version, host, team=None, certificate=None):
+    check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host)
+    require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
+    binary = (app / APP).read_bytes()
+    require(all(item in binary for item in (b"WKWebView", b"DCAppAttestService", b"/api/beta/translate")),
+            "pilot components")
+    require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
+            b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
+    if team is None:
+        require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(), "unsigned")
+        return
+    run("codesign", "--verify", "--strict", app, stage="signature")
+    with tempfile.TemporaryDirectory() as folder:
+        entitlements = Path(folder) / "signed.plist"
+        prefix = Path(folder) / "cert"
+        run("codesign", "-d", "--xml", "--entitlements", entitlements, app, stage="signed entitlements")
+        values = plistlib.loads(entitlements.read_bytes())
+        require(values.pop(ATTEST, None) == "production", "TestFlight App Attest")
+        check_entitlements(values, team)
+        run("codesign", "-d", "--extract-certificates", prefix, app, stage="signing identity")
+        require(hashlib.sha256((Path(folder) / "cert0").read_bytes()).hexdigest() == certificate, "certificate")
+
+
+def build_args(temp, version, host):
+    return ["xcodebuild", "-project", PILOT / (APP + ".xcodeproj"), "-scheme", APP, "-configuration", "Release",
+            "-destination", "generic/platform=iOS", "-derivedDataPath", temp / "derived",
+            "PILOT_PREVIEW_HOST=" + host, "CURRENT_PROJECT_VERSION=" + version]
+
+
+def archive(temp, version, config, team, uuid):
+    bundle = temp / "pilot.xcarchive"
+    host = config["host"]
+    run(*build_args(temp, version, host), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
+        "CODE_SIGN_IDENTITY=Apple Distribution", "DEVELOPMENT_TEAM=" + team,
+        "PROVISIONING_PROFILE_SPECIFIER=" + uuid, "archive", stage="pilot archive")
+    inspect(bundle / "Products/Applications" / (APP + ".app"), version, host, team, config["certificate"])
+    options = export_options(team, uuid)
+    require(options["testFlightInternalTestingOnly"] is True and options["destination"] == "export" and
+            options["provisioningProfiles"] == {BUNDLE: uuid}, "internal only")
+    plist = temp / "ExportOptions.plist"
+    plist.write_bytes(plistlib.dumps(options))
+    exported = temp / "export"
+    run("xcodebuild", "-exportArchive", "-archivePath", bundle, "-exportPath", exported,
+        "-exportOptionsPlist", plist, stage="internal export")
+    packages = list(exported.glob("*.ipa"))
+    require(len(packages) == 1, "one package")
+    extracted = temp / "extracted"
+    run("ditto", "-x", "-k", packages[0], extracted, stage="inspection")
+    apps = list((extracted / "Payload").glob("*.app"))
+    require(len(apps) == 1 and apps[0].name == APP + ".app", "single pilot")
+    inspect(apps[0], version, host, team, config["certificate"])
+    return packages[0]
+
+
+def main(stage):
+    os.umask(0o077)
+    require(sys.platform == "darwin", "macOS")
+    version = context(os.environ, stage)
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    package = runner / "terra-pilot.ipa"
+    if stage == "clean":
+        package.unlink(missing_ok=True)
+        package.with_suffix(".sha256").unlink(missing_ok=True)
+        return
+    check_config()
+    require(run("git", "rev-parse", "HEAD").decode().strip() == os.environ["REVIEWED_SHA"], "checkout")
+    require(run("xcrun", "--sdk", "iphoneos", "--show-sdk-version").strip() == b"27.2", "SDK")
+    if stage == "upload":
+        require(os.environ.get("CHECKED_AUDIENCE") == os.environ["GITHUB_SHA"], "audience")
+        upload(package)
+        return
+    if stage in ("verify", "project"):
+        run("xcodegen", "generate", "--spec", PILOT / "project.yml", "--project", PILOT, stage="pilot project")
+    if stage == "project":
+        return
+    with tempfile.TemporaryDirectory(dir=runner) as folder:
+        temp = Path(folder)
+        if stage == "verify":
+            host = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
+            run(*build_args(temp, version, host), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+                "PROVISIONING_PROFILE_SPECIFIER=", "build", stage="unsigned pilot")
+            inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, host)
+        elif stage == "sign":
+            team = take("APPLE_TEAM_ID")
+            config = configuration(take("IOS_TERRA_PILOT_CONFIG"), take("CONFIG_DIGEST"))
+            os.environ["IOS_ACCOUNTS_PROFILE_BASE64"] = config["profile"]
+            sign_pilot_package(temp, package, team, lambda uuid: archive(temp, version, config, team, uuid),
+                               verify_profile=lambda profile, owner: validate_profile(profile, owner, config["certificate"]))
+        print("Verified text pilot " + stage + ": " + version)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1])
+    except PilotError as error:
+        sys.exit("Pilot stopped: " + str(error))
+    except Exception as error:
+        sys.exit("Pilot stopped: " + type(error).__name__)
