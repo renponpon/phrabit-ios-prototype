@@ -151,6 +151,7 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             throw Failure.unexpected
         }
         let token = revision
+        #if !PHRABIT_VOICE_PILOT
         let streaming = path == TrialTextGateway.path
         let controller = web.configuration.userContentController
         if streaming {
@@ -167,24 +168,50 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 previewText = nil
             }
         }
+        #endif
         var arguments: [String:Any] = ["expected":page.absoluteString, "path":path, "body":value, "headers":headers]
         #if PHRABIT_VOICE_PILOT
         arguments["voiceSamples"] = PilotSentence.samples
         #endif
-        let result = try await web.callAsyncJavaScript(Self.exchange, arguments: arguments, in: nil, contentWorld: world)
+        let result: Any?
+        do {
+            result = try await web.callAsyncJavaScript(Self.exchange, arguments: arguments, in: nil, contentWorld: world)
+        } catch {
+            try Task.checkCancellation()
+            #if PHRABIT_VOICE_PILOT
+            if path == TrialTextGateway.path { throw VoiceDeliveryIssue.bridge }
+            #endif
+            throw error
+        }
         try Task.checkCancellation()
-        guard token == revision, ready, web.url == page, let reply = result as? [String:Any],
-              let status = reply["status"] as? Int else { throw Failure.login }
+        guard token == revision, ready, web.url == page else { throw Failure.login }
+        guard let reply = result as? [String:Any], let status = reply["status"] as? Int else {
+            #if PHRABIT_VOICE_PILOT
+            if path == TrialTextGateway.path { throw VoiceDeliveryIssue.bridge }
+            #endif
+            throw Failure.unexpected
+        }
+        #if PHRABIT_VOICE_PILOT
+        if path == TrialTextGateway.path {
+            if let code = reply["issue"] as? String {
+                throw VoiceDeliveryIssue(rawValue: code) ?? VoiceDeliveryIssue.bridge
+            }
+            if status == 422 { throw VoiceDeliveryIssue.quality }
+            if status != expected { throw VoiceDeliveryIssue.server }
+        }
+        #endif
         if status == 503 { throw Failure.closed }
         guard status == expected, let data = reply["data"] as? String,
               (1...2048).contains(data.utf8.count) else { throw Failure.unexpected }
         let bytes = Data(data.utf8)
+        #if !PHRABIT_VOICE_PILOT
         if streaming {
             let final = try JSONDecoder().decode(TrialTextResult.self, from: bytes)
             guard final.requestId == pendingID, previewText == nil || previewText == final.text else {
                 throw Failure.unexpected
             }
         }
+        #endif
         return bytes
     }
 
@@ -213,12 +240,49 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             !/^[a-zA-Z0-9+/]{1,1366}={0,2}$/.test(headers["X-Device-Proof"] ?? "")) throw Error("sample");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
         outgoing["X-Device-Proof"] = headers["X-Device-Proof"];
-        outgoing.Accept = "application/x-ndjson";
+        if (!voice) outgoing.Accept = "application/x-ndjson";
     }
     const target = new URL(path, expected).href;
-    const result = await fetch(target, {method:"POST", body, headers:outgoing, mode:"same-origin",
+    const send = () => fetch(target, {method:"POST", body, headers:outgoing, mode:"same-origin",
         credentials:"same-origin", redirect:"error", cache:"no-store", referrerPolicy:"no-referrer",
         signal:AbortSignal.timeout(path === "/api/beta/translate" ? 20000 : 12000)});
+    if (voice && path === "/api/beta/translate") {
+        let stage = "network";
+        try {
+            const result = await send();
+            if (result.url !== target || result.redirected ||
+                result.headers.get("content-type")?.split(";")[0] !== "application/json")
+                return {status:0,issue:"format"};
+            if (result.status !== 200) return {status:result.status};
+            stage = "interrupted";
+            const reader = result.body.getReader();
+            const decoder = new TextDecoder("utf-8",{fatal:true});
+            let size = 0, data = "";
+            while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                size += part.value.length;
+                if (size > 2048) { await reader.cancel(); return {status:0,issue:"format"}; }
+                data += decoder.decode(part.value,{stream:true});
+            }
+            data += decoder.decode();
+            if (!data.trimEnd().endsWith("}")) return {status:0,issue:"interrupted"};
+            stage = "format";
+            const final = JSON.parse(data);
+            if (Object.keys(final).sort().join() !== "reading,requestId,text" ||
+                typeof final.text !== "string" || final.text.length > 512 ||
+                !/\p{Script=Han}/u.test(final.text) ||
+                /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(final.text))
+                return {status:0,issue:"format"};
+            if (final.requestId !== payload.requestId) return {status:0,issue:"binding"};
+            if (typeof final.reading !== "string" || !final.reading.trim() || final.reading.length > 512)
+                return {status:0,issue:"reading"};
+            return {status:result.status,data};
+        } catch (error) {
+            return {status:0,issue:error?.name === "TimeoutError" ? "timeout" : stage};
+        }
+    }
+    const result = await send();
     const streaming = path === "/api/beta/translate" && result.status === 200;
     const mime = streaming ? "application/x-ndjson" : "application/json";
     if (result.url !== target || result.redirected || result.headers.get("content-type")?.split(";")[0] !== mime)

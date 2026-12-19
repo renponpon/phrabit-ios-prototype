@@ -7,6 +7,26 @@ enum TrialIssue: Error {
     case unavailable, response, input
 }
 
+#if PHRABIT_VOICE_PILOT
+enum VoiceDeliveryIssue: String, Error {
+    case network, timeout, interrupted, format, binding, reading, server, quality, bridge
+
+    var message: String {
+        switch self {
+        case .network: return "応答が届く前に通信が途切れました。"
+        case .timeout: return "応答の待ち時間を超えました。"
+        case .interrupted: return "結果の受信が途中で止まりました。"
+        case .format: return "応答の形式または訳文を確認できませんでした。"
+        case .binding: return "今回の依頼と結果が一致しませんでした。"
+        case .reading: return "訳文とピンインの対応を確認できませんでした。"
+        case .server: return "検証先で処理を完了できませんでした。"
+        case .quality: return "訳文または読みが検証先の品質チェックを通りませんでした。"
+        case .bridge: return "検証ページからアプリに結果を渡せませんでした。"
+        }
+    }
+}
+#endif
+
 enum PilotSentence {
     static let text = "この授業は途中からでも参加できますか？"
     #if PHRABIT_VOICE_PILOT
@@ -81,6 +101,33 @@ struct TrialTextResult: Decodable, Sendable {
     let requestId: String
     let text: String
     let reading: String?
+
+    #if PHRABIT_VOICE_PILOT
+    static func verifiedVoice(_ data: Data, requestID: String) throws -> TrialTextResult {
+        guard (1...2048).contains(data.count),
+              let fields = try? JSONDecoder().decode([String:String].self, from: data),
+              fields.count == 3, let text = fields["text"], let identifier = fields["requestId"] else {
+            throw VoiceDeliveryIssue.format
+        }
+        guard identifier == requestID else { throw VoiceDeliveryIssue.binding }
+        let translation = TrialTextResult(requestId: identifier, text: text, reading: nil)
+        guard translation.isValid(for: "zh"),
+              text.range(of: #"[^\p{Han}\p{P} ]"#, options: .regularExpression) == nil else {
+            throw VoiceDeliveryIssue.format
+        }
+        guard let rawReading = fields["reading"] else {
+            throw VoiceDeliveryIssue.reading
+        }
+        let reading = rawReading.precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: #"\p{Zs}"#, with: " ", options: .regularExpression)
+        let result = TrialTextResult(requestId: identifier, text: text, reading: reading)
+        let characters = text.unicodeScalars.filter { $0.properties.isIdeographic }.count
+        let syllables = reading.split { !$0.isLetter }
+        guard result.isValid(for: "zh"), characters > 0, syllables.count == characters,
+              syllables.allSatisfy({ $0.count <= 7 }) else { throw VoiceDeliveryIssue.reading }
+        return result
+    }
+    #endif
 
     func isValid(for language: String) -> Bool {
         guard (1...512).contains(text.utf16.count),
@@ -259,12 +306,16 @@ final class TrialVerifiedTextService: TrialTextService {
         guard (1...1024).contains(signature.count) else { throw TrialIssue.response }
         let data = try await gateway.deliver(body, nonce, signature.base64EncodedString())
         try checkAccess()
+        #if PHRABIT_VOICE_PILOT
+        return try TrialTextResult.verifiedVoice(data, requestID: request.requestId)
+        #else
         guard (1...8192).contains(data.count) else { throw TrialIssue.response }
         let result = try JSONDecoder().decode(TrialTextResult.self, from: data)
         guard result.requestId == request.requestId, result.isValid(for: request.language) else {
             throw TrialIssue.response
         }
         return result
+        #endif
     }
 }
 

@@ -78,21 +78,21 @@ class TextPilotDistributionTests(unittest.TestCase):
                 pilot.check_info({**info, key: value}, "12.1", self.host)
 
     def test_voice_requires_explicit_version_and_local_processing(self):
-        voice = dict(self.env, GITHUB_RUN_NUMBER="5", VOICE_PILOT="15.1")
-        self.assertEqual(pilot.context(voice, "verify"), "15.1")
-        for invalid in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_NUMBER": "4"}, {"VOICE_PILOT": ""}):
+        voice = dict(self.env, GITHUB_RUN_NUMBER="6", VOICE_PILOT="16.1")
+        self.assertEqual(pilot.context(voice, "verify"), "16.1")
+        for invalid in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_NUMBER": "5"}, {"VOICE_PILOT": "15.1"}, {"VOICE_PILOT": ""}):
             with self.assertRaises(PilotError):
                 pilot.context({**voice, **invalid}, "sign")
         info = dict(CFBundleIdentifier="com.phrabit.accounts", CFBundleExecutable="PhrabitTextPilot",
-                    CFBundleVersion="15.1", CFBundleShortVersionString="0.1.0", UIDeviceFamily=[1],
+                    CFBundleVersion="16.1", CFBundleShortVersionString="0.1.0", UIDeviceFamily=[1],
                     PhrabitTextPilotHost=self.host, MinimumOSVersion="27.0",
                     NSMicrophoneUsageDescription="端末内で14.8秒、例文だけOpenAIへ",
                     NSSpeechRecognitionUsageDescription="日本語を端末内で認識")
-        pilot.check_info(info, "15.1", self.host)
+        pilot.check_info(info, "16.1", self.host)
         for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "UIBackgroundModes",
                     "NSAppTransportSecurity", "CFBundleURLTypes", "MinimumOSVersion", "ITSAppUsesNonExemptEncryption"):
             with self.assertRaises(PilotError):
-                pilot.check_info({**info, key: "unexpected"}, "15.1", self.host)
+                pilot.check_info({**info, key: "unexpected"}, "16.1", self.host)
 
     def test_voice_imports_require_engine_and_decoded_analyzer_and_transcriber(self):
         imports = b"_OBJC_CLASS_$_AVAudioEngine\n_$s6Speech0A8AnalyzerCMa\n_$s6Speech0A11TranscriberCMa"

@@ -37,6 +37,7 @@ private struct VoiceTrial: Identifiable {
     var completed: Instant?
     var translation = ""
     var reading: String?
+    var failure: String?
 
     var expires: Instant { start.advanced(by: .seconds(24)) }
 
@@ -94,9 +95,7 @@ private final class VoicePilotSession: ObservableObject {
     }
 
     func markVisible(_ id: UUID) {
-        if current?.id == id, current?.displayed == nil {
-            current?.displayed = .now
-        } else if let index = results.firstIndex(where: { $0.id == id && $0.completed != nil && $0.displayed == nil }) {
+        if let index = results.firstIndex(where: { $0.id == id && $0.completed != nil && $0.displayed == nil }) {
             results[index].displayed = .now
         }
     }
@@ -128,10 +127,9 @@ private final class VoicePilotSession: ObservableObject {
     func cancel(_ status: String = "中止しました。") {
         guard phase != .ended, phase != .consent else { return }
         if phase == .sending, var trial = current {
-            trial.translation = ""
-            trial.displayed = nil
+            trial.failure = status
             results.append(trial)
-            reset("送信済みの可能性があるため、試験を停止しました。再送せず、この画面をお知らせください。")
+            reset("試験を停止しました。送信済みの可能性があるため再送しません。")
         } else {
             reset(phase == .idle ? "" : status)
         }
@@ -139,7 +137,6 @@ private final class VoicePilotSession: ObservableObject {
 
     private func reset(_ status: String) {
         revision = UUID()
-        browser.onTranslation = nil
         if let pending = phase == .sending ? work : (ticket == nil ? verification : nil) {
             settling = true
             Task { [weak self] in
@@ -185,6 +182,18 @@ private final class VoicePilotSession: ObservableObject {
             } catch {
                 guard revision == token else { return }
                 switch error {
+                case let issue as VoiceDeliveryIssue:
+                    cancel(issue.message)
+                case PilotBrowser.Failure.login:
+                    cancel("検証ページの接続を確認できませんでした。")
+                case PilotBrowser.Failure.unexpected:
+                    cancel("検証ページの応答を確認できませんでした。")
+                case TrialIssue.unavailable:
+                    cancel("端末確認の有効時間または送信条件を確認できませんでした。")
+                case TrialIssue.response:
+                    cancel("端末確認の応答または署名を確認できませんでした。")
+                case is CancellationError:
+                    cancel("処理が中断されたか、確認の有効時間を過ぎました。")
                 case TrialSpeechIssue.missing, TrialSpeechIssue.denied, TrialSpeechIssue.unavailable:
                     prepared = false
                     cancel(error.localizedDescription)
@@ -233,7 +242,7 @@ private final class VoicePilotSession: ObservableObject {
         expiry = Task { [weak self] in
             do { try await Task.sleep(until: trial.expires, clock: .continuous) } catch { return }
             guard self?.revision == trial.id else { return }
-            self?.cancel("確認の有効時間を過ぎました。録音からやり直してください。")
+            self?.cancel("確認の有効時間を過ぎました。")
         }
         work = run { [self] token in
             try await speech.begin()
@@ -307,22 +316,16 @@ private final class VoicePilotSession: ObservableObject {
         try check(token)
         guard service.access.permitted, request.text == matched, request.language == "zh",
               request.requestId == ticket.requestId else { throw TrialIssue.input }
-        browser.onTranslation = { [weak self] text in
-            guard let self, self.revision == token, self.phase == .sending, self.canUseTicket,
-                  service.access.permitted, self.current?.received == nil else { return }
-            self.current?.received = .now
-            self.current?.translation = text
-            self.message = "ピンインを確認中…"
-        }
         phase = .sending
         current?.submitted = .now
         message = "例文を翻訳中…"
         let reply = try await service.translate(request)
         try check(token)
-        guard var trial = current, trial.received == nil || trial.translation == reply.text else {
-            throw TrialIssue.response
+        guard var trial = current, trial.id == token, phase == .sending, service.access.permitted,
+              reply.requestId == ticket.requestId else {
+            throw VoiceDeliveryIssue.binding
         }
-        if trial.received == nil { trial.received = .now }
+        trial.received = .now
         trial.translation = reply.text
         trial.reading = reply.reading
         trial.completed = .now
@@ -384,7 +387,8 @@ private struct VoicePilotPanel: View {
                                 }
                             } else if !session.results.isEmpty {
                                 Divider()
-                                Text("端末内の結果　\(session.results.count) / 3").font(.headline)
+                                let completed = session.results.filter { $0.completed != nil }.count
+                                Text("完了 \(completed) / 3　試行 \(session.results.count) / 3").font(.headline)
                                 ForEach(session.results.reversed()) { trial in
                                     result(trial)
                                     Divider()
@@ -409,7 +413,8 @@ private struct VoicePilotPanel: View {
             if !ready { session.cancel("接続が失効したため中止しました。") }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-            if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+            if session.phase != .sending && session.phase != .idle,
+               let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                type == AVAudioSession.InterruptionType.began.rawValue {
                 session.cancel("音声が中断されたため破棄しました。")
             }
@@ -441,10 +446,6 @@ private struct VoicePilotPanel: View {
         if let prompt = session.prompt {
             Text("例文 \(session.results.count + 1) / 3").font(.subheadline).foregroundStyle(.secondary)
             Text(prompt).font(.title3.bold())
-        }
-        if let trial = session.current, !trial.translation.isEmpty {
-            Text(trial.translation).font(.title2.bold())
-                .onAppear { session.markVisible(trial.id) }
         }
         if !session.message.isEmpty { Text(session.message) }
         switch session.phase {
@@ -496,7 +497,8 @@ private struct VoicePilotPanel: View {
                     Text("開始 → 訳文表示　\(trial.duration(trial.start, trial.displayed))")
                 }.font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text("中止または応答未確認 ・ 再送しません").font(.footnote)
+                Text(trial.failure ?? "応答を確認できませんでした。").foregroundStyle(.orange)
+                Text("未完了 ・ 再送しません").font(.footnote)
             }
         }.monospacedDigit()
     }

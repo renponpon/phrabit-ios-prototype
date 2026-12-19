@@ -17,7 +17,7 @@ from text_pilot_profile import ATTEST, BUNDLE, PILOT, check_config, validate_pro
 REPO = "renponpon/phrabit-ios-prototype"
 WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
 APP = "PhrabitTextPilot"
-VOICE_BUILD = "15.1"
+VOICE_BUILD = "16.1"
 FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 

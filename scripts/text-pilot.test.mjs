@@ -32,16 +32,59 @@ test("voice build accepts only the three finalized samples and no audio or metad
             assert.equal(options.headers["X-Device-Challenge"],headers["X-Device-Challenge"]);
             return response(url);
         }
-        return response(url,line(partial)+line(final),mime);
+        assert.equal(options.headers.Accept,"application/json");
+        return response(url,JSON.stringify(final));
     },page,path,JSON.stringify(body),headers,{messageHandlers:{translation:{postMessage(){}}}},samples);
     await exchange(challenge,{keyHash:"hash",purpose:"device-check"});
-    for (const text of samples) await exchange(translate,{...payload,text});
+    for (const text of samples) assert.equal((await exchange(translate,{...payload,text})).status,200);
     for (const change of [{audio:"data"},{duration:100},{text:"お祭りは"},{text:"予約は取り消してください。"},
         {text:"個人情報"},{language:"en"},{text:[payload.text]}]) {
         await assert.rejects(exchange(translate,{...payload,...change}));
     }
     assert.deepEqual(submitted.slice(1),samples.map(text=>({...payload,text})));
     await assert.rejects(send(async()=>assert.fail("old app must reject"),translate,{...payload,text:samples[1]}));
+});
+
+test("voice: third result survives every byte split without a preview, retry or second callback",async()=>{
+    const voice = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","voiceSamples",source);
+    const text = "予約は取り消さないでください。";
+    const result = {requestId:"id",text:"请不要取消预订。",reading:"Qǐng bù yào qǔ xiāo yù dìng."};
+    const bytes = new TextEncoder().encode(JSON.stringify(result));
+    const exchange = async reply=>{
+        let count = 0;
+        const answer = await voice({href:page},document,async(url,options)=>{
+            count++;
+            assert.equal(options.headers.Accept,"application/json");
+            return reply(url);
+        },page,translate,JSON.stringify({...payload,text}),headers,undefined,[text]);
+        assert.equal(count,1);
+        return answer;
+    };
+    for (let split=0;split<=bytes.length;split++) {
+        const answer = await exchange(url=>response(url,new ReadableStream({start(controller){
+            controller.enqueue(bytes.slice(0,split));
+            controller.enqueue(bytes.slice(split));
+            controller.close();
+        }})));
+        assert.equal(answer.status,200);
+        assert.deepEqual(JSON.parse(answer.data),result);
+    }
+    for (const [reason,reply] of [
+        ["network",()=>{throw new TypeError("offline");}],
+        ["timeout",()=>{throw new DOMException("expired","TimeoutError");}],
+        ["interrupted",url=>response(url,bytes.slice(0,-1))],
+        ["interrupted",url=>response(url,new ReadableStream({start(controller){controller.error(Error());}}))],
+        ["format",url=>response(url,line(partial)+line(result),mime)],
+        ["format",url=>response(url,line({...result,extra:true}))],
+        ["format",url=>response(url,line({...result,text:"日本語かな"}))],
+        ["format",url=>response(url,line(result)+" ".repeat(2048))],
+        ["format",url=>response(url+"?unexpected",line(result))],
+        ["binding",url=>response(url,line({...result,requestId:"another"}))],
+        ["reading",url=>response(url,line({...result,reading:null}))]
+    ]) assert.deepEqual(await exchange(reply),{status:0,issue:reason});
+    for (const status of [422,503]) {
+        assert.deepEqual(await exchange(url=>({...response(url),status})),{status});
+    }
 });
 
 test("voice is a separate build: no other apps, no direct model access and no silent sends",()=>{
@@ -54,6 +97,9 @@ test("voice is a separate build: no other apps, no direct model access and no si
     assert.doesNotMatch(spec,/^\s+- PilotApp\.swift|UIBackgroundModes|CFBundleURLTypes|NSAppTransportSecurity|\.appex/m);
     assert.doesNotMatch(app,/URLSession|AVAudioRecorder|SFSpeechRecognizer|UserDefaults|print\(|api\.openai/);
     assert.equal(app.match(/service\.translate\(/g)?.length,1);
+    assert.doesNotMatch(app,/browser\.onTranslation|trial\.translation = ""/);
+    assert.match(app,/results\.allSatisfy\(\{ \$0\.completed != nil \}\)/);
+    assert.match(app,/trial\.failure = status/);
     assert.match(app,/try await speech\.finishStream\(\)[\s\S]+PilotSentence\.match\(transcript, expected: prompt\)/);
     assert.match(app,/if timedOut \{\s+phase = \.confirming/);
     assert.match(app,/guard phase == \.confirming, current\?\.automatic == true, canUseTicket/);

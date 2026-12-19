@@ -11,6 +11,35 @@ struct VoicePilotChecks {
         try await voiceClock()
         #endif
         let samples = PilotSentence.samples
+        let examples = [
+            ("这门课可以中途参加吗？", "Zhè mén kè kě yǐ zhōng tú cān jiā ma?"),
+            ("祭典是明天吗？", "Jì diǎn shì míng tiān ma?"),
+            ("请不要取消预订。", "Qǐng bù yào qǔ xiāo yù dìng.")
+        ]
+        let exampleID = UUID().uuidString
+        let third = ["requestId": exampleID, "text": examples[2].0, "reading": examples[2].1]
+        for space in ["\u{00A0}", "\u{202F}", "\u{3000}"] {
+            var variant = third
+            variant["reading"] = examples[2].1.replacingOccurrences(of: " ", with: space)
+            let response = try TrialTextResult.verifiedVoice(JSONEncoder().encode(variant), requestID: exampleID)
+            precondition(response.reading == examples[2].1)
+        }
+        let invalidResults: [([String:String], VoiceDeliveryIssue)] = [
+            (["requestId": "other"], .binding), (["text": "取り消す"], .format),
+            (["reading": ""], .reading), (["reading": "Qǐng bù yào."], .reading),
+            (["reading": "Qǐng bù yào qǔ xiāo yù dìng ma."], .reading), (["extra":"value"], .format),
+            (["reading": "Qǐng\u{200B}bù yào qǔ xiāo yù dìng."], .reading),
+            (["reading": "Qǐng\u{2028}bù yào qǔ xiāo yù dìng."], .reading)
+        ]
+        for (change, expected) in invalidResults {
+            let data = try JSONEncoder().encode(third.merging(change) { _, updated in updated })
+            do {
+                _ = try TrialTextResult.verifiedVoice(data, requestID: exampleID)
+                preconditionFailure("Invalid result accepted")
+            } catch let issue as VoiceDeliveryIssue {
+                precondition(issue == expected)
+            }
+        }
         precondition(samples.count == 3 && Set(samples).count == 3)
         for sample in samples {
             precondition(PilotSentence.match(sample, expected: sample) == sample)
@@ -34,7 +63,8 @@ struct VoicePilotChecks {
                 let body = try JSONDecoder().decode([String:String].self, from: data)
                 precondition(body.keys.sorted() == ["language", "requestId", "text"] && body["language"] == "zh")
                 submitted.append(body["text"]!)
-                return try JSONEncoder().encode(["requestId": body["requestId"]!, "text":"你好！", "reading":"nǐ hǎo!"])
+                let example = examples[submitted.count - 1]
+                return try JSONEncoder().encode(["requestId": body["requestId"]!, "text":example.0, "reading":example.1])
             }, sign: { digest in
                 precondition(digest.count == 32)
                 if revokeDuringSignature { allowed = false }
@@ -54,6 +84,7 @@ struct VoicePilotChecks {
             let reply = try await service.translate(request)
             let duplicate = try? await service.translate(request)
             precondition(reply.requestId == request.requestId && duplicate == nil)
+            precondition(reply.text == examples[index].0 && reply.reading == examples[index].1)
         }
         revokeDuringSignature = true
         let pending = try service.prepare(ticket(), started: .now, text: samples[0])
