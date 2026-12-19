@@ -78,8 +78,14 @@ struct TrialSpeechChecks {
         let polite = try greeting.finish()
         precondition(polite.text == "よろしくお願いします。")
         precondition(polite.choices() == ["よろしくお願いいたします。"])
-        let noisy = TrialTranscript(text: "よろしくお願いします。",
-                                    alternatives: ["よしくお願いします。", "よろしく。お願いします。", "よろしく　お願いします", "。", "よろ\u{202e}しく", "よ\nろしく"])
+        let greetingText = "よろしくお願いします。"
+        let spacing = ["よろしく。お願いします。", "よろしく　お願いします", "よろしく\u{00a0}お願いします"]
+        for variant in spacing {
+            precondition(TrialRecognitionHints.key(variant) == TrialRecognitionHints.key(greetingText))
+        }
+        let controls = ["よろ\u{202e}しく", "よ\nろしく", "よろ\u{200b}しく", "よろ\u{2028}しく"]
+        for variant in controls { precondition(!TrialRecognitionHints.valid(variant)) }
+        let noisy = TrialTranscript(text: greetingText, alternatives: spacing + controls + ["よしくお願いします。", "。"])
         precondition(noisy.choices().isEmpty)
         let quantity = TrialTranscript(text: "水を１.５リットル買う。",
                                        alternatives: ["水を1.5リットル買う", "水を15リットル買う。", "水を1.5リットル買わない。"])

@@ -152,13 +152,18 @@ struct TrialTranscript: Sendable {
 
 enum TrialRecognitionHints {
     static func valid(_ candidate: String) -> Bool {
-        candidate.utf16.count <= 500 && candidate.contains { $0.isLetter || $0.isNumber }
-            && candidate.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+        guard candidate.utf16.count <= 500, candidate.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        return candidate.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return false
+            default: return true
+            }
+        }
     }
 
     static func key(_ text: String) -> String {
         text.folding(options: .widthInsensitive, locale: nil)
-            .replacingOccurrences(of: #"(?<![0-9])[、。, ]|[、。, ](?![0-9])|[.!]+$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<![0-9])[、。,\p{Zs}]|[、。,\p{Zs}](?![0-9])|[.!！]+$"#, with: "", options: .regularExpression)
     }
 
     static func isBrokenVariant(_ candidate: String, of original: String) -> Bool {
