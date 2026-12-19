@@ -320,10 +320,11 @@ private struct TrialHome: View {
                     if model.phase == .recording {
                         #if PHRABIT_DAILY_BETA
                         action(model.usesDaily ? "停止して確認" : "停止して翻訳", "stop.fill") { model.finishVoice() }
+                            .background(Color.iris.opacity(0.22))
                         #else
                         action("停止して翻訳", "stop.fill") { model.finishVoice() }
-                        #endif
                             .background(Color.iris.opacity(0.22))
+                        #endif
                     }
                 }
             }.background(Color.ink.opacity(0.28))
