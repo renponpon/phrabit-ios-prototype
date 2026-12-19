@@ -89,17 +89,18 @@ class TextPilotDistributionTests(unittest.TestCase):
                     NSMicrophoneUsageDescription="端末内で14.8秒、例文だけOpenAIへ",
                     NSSpeechRecognitionUsageDescription="日本語を端末内で認識")
         pilot.check_info(info, "16.1", self.host)
-        daily = dict(voice, GITHUB_RUN_NUMBER="8", VOICE_PILOT="18.1")
-        self.assertEqual(pilot.context(daily, "verify"), "18.1")
-        for override in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_NUMBER": "9"}, {"VOICE_PILOT": "16.1"},
+        daily = dict(voice, GITHUB_RUN_NUMBER="9", VOICE_PILOT="19.1")
+        self.assertEqual(pilot.context(daily, "verify"), "19.1")
+        for override in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_NUMBER": "10"}, {"VOICE_PILOT": "16.1"},
+                         {"GITHUB_RUN_NUMBER": "8", "VOICE_PILOT": "18.1"},
                          {"GITHUB_RUN_NUMBER": "7", "VOICE_PILOT": "17.1"}):
             with self.assertRaises(PilotError):
                 pilot.context({**daily, **override}, "sign")
-        daily_info = dict(info, CFBundleVersion="18.1")
+        daily_info = dict(info, CFBundleVersion="19.1")
         with self.assertRaises(PilotError):
-            pilot.check_info(daily_info, "18.1", self.host)
+            pilot.check_info(daily_info, "19.1", self.host)
         daily_info["NSMicrophoneUsageDescription"] = "端末内で14.8秒、音声は保存・送信しません。確認した日本語だけOpenAIへ"
-        pilot.check_info(daily_info, "18.1", self.host)
+        pilot.check_info(daily_info, "19.1", self.host)
         for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "UIBackgroundModes",
                     "NSAppTransportSecurity", "CFBundleURLTypes", "MinimumOSVersion", "ITSAppUsesNonExemptEncryption"):
             with self.assertRaises(PilotError):

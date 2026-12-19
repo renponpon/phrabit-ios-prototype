@@ -254,6 +254,7 @@ struct TrialChecks {
         var wait = false
         var reject = false
         var blocked = false
+        var reply = (text: "请再给我一点水。", reading: "Qǐng zài gěi wǒ yī diǎn shuǐ.")
         func prepareDevice() { prepared += 1 }
         func invalidate() {}
         func close() { closed = true }
@@ -271,14 +272,15 @@ struct TrialChecks {
             if reject { throw VoiceDeliveryIssue.quality }
             let nonce = String(repeating: "a", count: 64)
             let identifier = UUID().uuidString.lowercased()
+            let response = reply
             let gateway = TrialTextGateway(challenge: { _ in throw TrialIssue.unavailable },
                 sign: { digest in precondition(digest.count == 32); return Data([1]) },
                 deliver: { body, challenge, signature in
                     let fields = try JSONDecoder().decode([String:String].self, from: body)
                     precondition(fields == ["text":text, "language":"zh", "requestId":identifier])
                     precondition(challenge == nonce && signature == "AQ==")
-                    return try JSONEncoder().encode(["requestId":identifier, "text":"请再给我一点水。",
-                                                     "reading":"Qǐng zài gěi wǒ yī diǎn shuǐ."])
+                    return try JSONEncoder().encode(["requestId":identifier, "text":response.text,
+                                                     "reading":response.reading])
                 })
             let service = TrialVerifiedTextService(gateway: gateway) {
                 TrialTextAccess(textConsent: true, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
@@ -332,6 +334,42 @@ struct TrialChecks {
         precondition(model.readingDeck)
         try await eventually { model.deck != nil }
         precondition(!mic.active && !model.readingDeck)
+    }
+
+    private static func checkSpokenInvitation(resources: URL, directory: URL, settings: UserDefaults) async throws {
+        let mic = TrialFakeVoice()
+        let apple = TrialFakeTranslator()
+        let remote = DailyMock()
+        let model = TrialSession(directory: directory, resources: resources, translator: apple, speech: mic, settings: settings)
+        model.scene(.active)
+        model.changeLanguage(.zh)
+        precondition(model.attachDaily(remote))
+        let intended = "今日は遠慮しておくけど、また誘ってね。"
+        mic.transcript = "今日は遠慮しておくけど、また誘ってね？"
+        mic.alternatives = [intended, "今日は遠慮しておくけどまた誘ってね"]
+        remote.reply = ("我今天就不去了，不过下次再约我吧。", "wǒ jīn tiān jiù bú qù le, bú guò xià cì zài yuē wǒ ba.")
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(model.input == mic.transcript && model.recognitionAlternatives == [intended])
+        model.chooseTranscript(intended)
+        precondition(model.input == intended && remote.requests.isEmpty && apple.inputs.isEmpty)
+        model.sendDaily()
+        try await eventually { model.idle && model.deck != nil }
+        precondition(model.answer?.confirmed == true && model.answer?.reading == remote.reply.reading)
+        apple.output = "我今天就不去了，下次别再约我了。"
+        model.submit()
+        try await eventually { model.idle }
+        precondition(model.answer?.confirmed == false && model.canRestoreTerra)
+        model.save()
+        precondition(model.deck?.cards.isEmpty == true)
+        model.restoreTerra()
+        model.sendDaily()
+        precondition(model.answer?.confirmed == true && model.answer?.text == remote.reply.text)
+        model.save()
+        precondition(model.deck?.cards.first?.phrase.source == intended && remote.requests == [intended])
+        model.disconnectDaily()
     }
 
     private static func checkDailyRoutes(resources: URL, directory: URL, settings: UserDefaults) async throws {
@@ -720,6 +758,7 @@ struct TrialChecks {
         try checkTravel(rules)
         #if PHRABIT_DAILY_BETA
         try checkDailyReadings(rules)
+        try await checkSpokenInvitation(resources: resources, directory: root.appendingPathComponent("Invitations"), settings: settings)
         try await checkDailyStart(directory: root.appendingPathComponent("DailyStart"), settings: settings)
         try await checkDaily(resources: resources, directory: root.appendingPathComponent("Daily"), settings: settings)
         try await checkDailyRoutes(resources: resources, directory: root.appendingPathComponent("DailyRoutes"), settings: settings)

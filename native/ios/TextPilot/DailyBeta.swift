@@ -53,7 +53,7 @@ final class DailyConnection: DailyTransport {
     private var connected: Bool {
         enabled && networkAvailable() && browser.ready && browser.page != nil && browser.web.url == browser.page &&
             !browser.web.isLoading && UIApplication.shared.applicationState == .active &&
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "18.1"
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "19.1"
     }
 
     func prepareDevice() {

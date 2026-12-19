@@ -35,6 +35,42 @@ test("declining now and asking for another invitation retains explicit review", 
   }
 });
 
+test("a present refusal and a request to be invited again must both match", () => {
+  const today = "今日は遠慮しておくけど、また誘ってね。";
+  const casual = "今天我就先不去了，不过下次再约我吧。";
+  for (const [source, translation] of [
+    [today, casual],
+    ["私は今日は遠慮しておくけど、また誘ってね。", "我今天就不去了，不过下次再约我吧。"],
+    ["今日は、遠慮します。また今度誘ってください。", "今天我不参加了。下次请再邀请我吧！"],
+    ["今回は遠慮しとくけどまた誘ってね", "我这次就不去了，下次再约我吧。"]
+  ]) {
+    const decision = review(source, translation);
+    assert.equal(decision.topic, null, translation);
+    assert.equal(decision.prompt, null);
+    assert.deepEqual(decision.options, []);
+    assert.deepEqual(resolve(source), {});
+  }
+  const formal = review("私は今日はそのお誘いは遠慮しておくけど、また誘ってね。",
+    "我今天就不接受那个邀请了，不过下次再邀请我吧。");
+  assert.equal(formal.topic, "invitation");
+  assert.match(formal.prompt, /不接受/);
+  for (const text of [
+    "今天我就先不去了。", "下次再邀请我吧。", "今天我就去了，下次再约我吧。",
+    "你今天就先不去了，下次再约我吧。", "明天我就先不去了，下次再约我吧。",
+    "这次我就先不去了，下次再约我吧。", "今天我还没决定，下次再约我吧。",
+    "今天我不是不去了，下次再约我吧。", "今天我就不去了，下次我再约你吧。",
+    "今天我就不去了，下次再约她吧。", "今天我就不去了，下次别再约我吧。",
+    "今天我就不去了，下次不要再邀请我了。", "今天我就不去了，今天再约我吧。",
+    "今天我就不去了，下次再约我吧？", "今天我就不去了，下次再约我吧。我会去的。",
+    "他说今天我就不去了，下次再约我吧。", "今天我就不去了，下次再约我吧，别当真。"
+  ]) assert.ok(review(today, text).topic, text);
+  for (const source of ["今日は遠慮しておくけどまた誘ってね？", "今日は遠慮しておくけどまた誘ってほしくない。",
+    "今日は遠慮しておくけどまた誘ってねと彼女は言った。", "今日は遠慮しておくけど明日また誘ってね。",
+    "今日は遠慮しないで、また誘ってね。", "今日は遠慮しておくけど次は私から誘うよ。"]) {
+    assert.ok(review(source, casual).topic, source);
+  }
+});
+
 test("clear requests never show a misleading translation or need confirmation", () => {
   for (const [source, chinese, traditional, english, reading] of [
     ["お箸をもう１膳いただけますか？", "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？",

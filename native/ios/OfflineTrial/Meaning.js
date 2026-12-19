@@ -199,6 +199,21 @@
 
   function invitation(phrase, text, english, offer) {
     const prompt = "自分が誘いを断るのか、返事を保留するのか、相手に行動を控えてほしいのか確認してください。";
+    const declineNow = /^(?:私は)?(今日|今回)は(?:そのお?誘い[はを])?遠慮(?:しておく|しとく|しておきます|します)(?:けど|けれども?|が|。)?また(?:今度)?誘って(?:ね|ください|ほしい)?$/u.exec(phrase);
+    if (declineNow && !english) {
+      const when = declineNow[1] === "今日" ? "今天" : "这次";
+      const clauses = text.replace(/[。.!！]$/u, "").split(/[,，。;；]/u);
+      if (clauses.length === 2 && /^(?:不过|但是|但)?下次请?再(?:约|邀请)我(?:吧|哦)?$/u.test(clauses[1])) {
+        if (clauses[0].startsWith(when + "我") || clauses[0].startsWith("我" + when)) {
+          const refusal = clauses[0].slice(when.length + 1);
+          if (/^就?先?不(?:去|参加)了$/u.test(refusal)) return clear;
+          if (/^就?不接受(?:那|这)个邀请了$/u.test(refusal)) {
+            return ask("invitation", "「不接受」はきっぱり断る響きがあります。「今回は見送るけど、また誘ってね」という気持ちに合っていますか？");
+          }
+        }
+      }
+      return ask("invitation", declineNow[1] + "は自分が断り、次はまた誘ってほしいという意味が両方とも伝わるか確認してください。");
+    }
     if (/参加でき(?:ません|ない)/u.test(phrase) && /(?:今度|次回|次も|また).{0,8}誘って(?:ください|ほしい|ね|$)/u.test(phrase)) {
       return ask("invitation", "今回は参加できないことと、次はまた誘ってほしいことの両方が伝わるか確認してください。");
     }
