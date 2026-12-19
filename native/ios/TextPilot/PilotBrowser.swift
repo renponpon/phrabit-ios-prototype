@@ -167,9 +167,11 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 previewText = nil
             }
         }
-        let result = try await web.callAsyncJavaScript(Self.exchange,
-            arguments: ["expected":page.absoluteString, "path":path, "body":value, "headers":headers],
-            in: nil, contentWorld: world)
+        var arguments: [String:Any] = ["expected":page.absoluteString, "path":path, "body":value, "headers":headers]
+        #if PHRABIT_VOICE_PILOT
+        arguments["voiceSamples"] = PilotSentence.samples
+        #endif
+        let result = try await web.callAsyncJavaScript(Self.exchange, arguments: arguments, in: nil, contentWorld: world)
         try Task.checkCancellation()
         guard token == revision, ready, web.url == page, let reply = result as? [String:Any],
               let status = reply["status"] as? Int else { throw Failure.login }
@@ -198,12 +200,15 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
         throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
-    if (path === "/api/beta/challenge" && headers["X-Device-Challenge"] !== undefined) {
+    const voice = typeof voiceSamples !== "undefined" && Array.isArray(voiceSamples);
+    if ((path === "/api/beta/challenge" || (voice && path === "/api/ios/guest/challenge")) &&
+        headers["X-Device-Challenge"] !== undefined) {
         if (!/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"])) throw Error("challenge");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
     }
     if (path === "/api/beta/translate") {
-        if (payload.text !== "この授業は途中からでも参加できますか？" || payload.language !== "zh" ||
+        if ((voice ? !voiceSamples.includes(payload.text) : payload.text !== "この授業は途中からでも参加できますか？") ||
+            payload.language !== "zh" ||
             !/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"]) ||
             !/^[a-zA-Z0-9+/]{1,1366}={0,2}$/.test(headers["X-Device-Proof"] ?? "")) throw Error("sample");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];

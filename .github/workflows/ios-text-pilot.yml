@@ -16,7 +16,9 @@ permissions:
 jobs:
   verify:
     if: ${{ inputs.confirm_unsigned && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
-    runs-on: macos-26
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -55,3 +57,18 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.phrabit.accounts
           test "$(plutil -extract PhrabitTextPilotHost raw "$app/Info.plist")" = invalid.example
           if plutil -p "$app/Info.plist" | grep -Eq 'NSMicrophoneUsageDescription|NSSpeechRecognitionUsageDescription'; then exit 1; fi
+      - name: Verify isolated on-device speech and build without signing
+        run: |
+          set -euo pipefail
+          bash scripts/check-voice-pilot.sh
+          bash scripts/check-speech-replay.sh
+          python3 -B -m unittest discover -s scripts -p test_text_pilot_distribution.py
+          cd native/ios/TextPilot
+          xcodegen generate --spec voice.yml
+          derived="$RUNNER_TEMP/unsigned-voice-pilot"
+          xcodebuild -project PhrabitTextPilot.xcodeproj -scheme PhrabitTextPilot -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PROVISIONING_PROFILE_SPECIFIER= \
+            CURRENT_PROJECT_VERSION=15.1 PILOT_PREVIEW_HOST=phrabit-text-pilot-synthetic-renponpons-projects.vercel.app build
+          cd ../../..
+          PYTHONPATH=scripts python3 -B -c 'import sys, text_pilot_distribution as pilot; pilot.inspect(pilot.Path(sys.argv[1]), "15.1", "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app")' "$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"

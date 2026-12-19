@@ -27,6 +27,7 @@ struct TrialSpeechAnalysis {
         Task { await analyzer.cancelAndFinishNow() }
     }
 
+    #if !PHRABIT_VOICE_PILOT
     @MainActor
     func afterStop(_ audio: AVAudioFile, check: () throws -> Void) async throws -> String {
         guard let end = try await analyzer.analyzeSequence(from: audio) else {
@@ -39,6 +40,7 @@ struct TrialSpeechAnalysis {
         try check()
         return text
     }
+    #endif
 
     static func module() async throws -> SpeechTranscriber {
         guard SpeechTranscriber.isAvailable,
@@ -68,21 +70,27 @@ final class TrialSpeech {
     #if PHRABIT_SPEECH_STREAM
     private var stream: TrialSpeechStream?
     #endif
+    #if !PHRABIT_VOICE_PILOT
     private var cancelAnalysis: (() -> Void)?
+    #endif
     private lazy var policy = TrialSpeechPolicy { [weak self] in
         #if PHRABIT_SPEECH_STREAM
         self?.stream?.cancel()
         self?.stream = nil
         #endif
+        #if !PHRABIT_VOICE_PILOT
         self?.cancelAnalysis?()
         self?.cancelAnalysis = nil
+        #endif
         self?.capture.discard()
     }
 
     init() {
+        #if !PHRABIT_VOICE_PILOT
         if TrialSpeechPolicy.isIdle {
             try? TrialSpeechAudio.removeOrphans(in: capture.directory)
         }
+        #endif
     }
 
     var hasPermission: Bool {
@@ -103,7 +111,7 @@ final class TrialSpeech {
             try policy.check(ticket)
             guard status != .unsupported else { throw TrialSpeechIssue.unavailable }
             if status == .installed { return }
-            #if PHRABIT_SPEECH_STREAM
+            #if PHRABIT_SPEECH_STREAM && !PHRABIT_VOICE_PILOT
             throw TrialSpeechIssue.missing
             #else
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -122,6 +130,7 @@ final class TrialSpeech {
         try await policy.run(.begin) { ticket in
             let transcriber = try await TrialSpeechAnalysis.installedModule { try policy.check(ticket) }
             try policy.check(ticket)
+            #if !PHRABIT_VOICE_PILOT
             if AVAudioApplication.shared.recordPermission == .undetermined {
                 let granted = await AVAudioApplication.requestRecordPermission()
                 try policy.check(ticket)
@@ -135,14 +144,17 @@ final class TrialSpeech {
                     try policy.check(ticket)
                 }
             }
+            #endif
             guard hasPermission else { throw TrialSpeechIssue.denied }
             guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
             #if PHRABIT_SPEECH_STREAM
             let input = TrialSpeechStream.makeInput()
             let rate = try capture.startStream(input.continuation)
             stream = try TrialSpeechStream(input: input, sampleRate: rate, transcriber: transcriber)
-            #else
+            #elseif !PHRABIT_VOICE_PILOT
             try capture.start()
+            #else
+            #error("Voice pilot requires PHRABIT_SPEECH_STREAM")
             #endif
         }
     }
@@ -151,17 +163,29 @@ final class TrialSpeech {
         policy.discard()
     }
 
-    func recognize() async throws -> String {
+    #if PHRABIT_SPEECH_STREAM
+    var recordingDeadline: ContinuousClock.Instant? { capture.streamDeadline }
+
+    func finishStream() async throws -> (result: TrialSpeechStream.Output, automatic: Bool) {
         try await policy.run(.recognize) { ticket in
-            #if PHRABIT_SPEECH_STREAM
+            guard let end = capture.streamDeadline, capture.streamIntact else { throw TrialSpeechIssue.capture }
+            let automatic = ContinuousClock.now >= end
             capture.stop()
             guard hasPermission else { throw TrialSpeechIssue.denied }
             guard let stream else { throw TrialSpeechIssue.empty }
             let result = try await stream.finish()
             try policy.check(ticket)
             self.stream = nil
-            return result.text
-            #else
+            return (result, automatic)
+        }
+    }
+    #endif
+
+    func recognize() async throws -> String {
+        #if PHRABIT_SPEECH_STREAM
+        return try await finishStream().result.text
+        #elseif !PHRABIT_VOICE_PILOT
+        return try await policy.run(.recognize) { ticket in
             let audio = try capture.takeAudio()
             guard hasPermission else { throw TrialSpeechIssue.denied }
             let transcriber = try await TrialSpeechAnalysis.installedModule { try policy.check(ticket) }
@@ -171,19 +195,24 @@ final class TrialSpeech {
             let text = try await analysis.afterStop(audio) { try policy.check(ticket) }
             cancelAnalysis = nil
             return text
-            #endif
         }
+        #endif
     }
 }
 
 private final class TrialSpeechCapture {
+    #if !PHRABIT_VOICE_PILOT
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineTrialVoice", isDirectory: true)
     private var recordingURL: URL?
     private var recorder: AVAudioRecorder?
+    #endif
     private var sessionActive = false
     #if PHRABIT_SPEECH_STREAM
     private var engine: AVAudioEngine?
     private var deadline: Task<Void, Never>?
+    private(set) var streamDeadline: ContinuousClock.Instant?
+    private(set) var stoppedAtLimit = false
+    var streamIntact: Bool { stoppedAtLimit || engine?.isRunning == true }
     #endif
 
     deinit {
@@ -215,9 +244,12 @@ private final class TrialSpeechCapture {
         try Task.checkCancellation()
         let end = ContinuousClock.now.advanced(by: .milliseconds(TrialSpeechAudio.limitMilliseconds))
         try engine.start()
+        streamDeadline = end
+        stoppedAtLimit = false
         deadline = Task { [weak self, weak engine] in
             do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
             guard let engine, self?.engine === engine else { return }
+            self?.stoppedAtLimit = engine.isRunning
             self?.stop()
             input.finish()
         }
@@ -225,6 +257,7 @@ private final class TrialSpeechCapture {
     }
     #endif
 
+    #if !PHRABIT_VOICE_PILOT
     func start() throws {
         let manager = FileManager.default
         let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
@@ -252,6 +285,7 @@ private final class TrialSpeechCapture {
         let duration = Double(TrialSpeechAudio.limitMilliseconds) / 1000
         guard recorder.record(forDuration: duration) else { throw TrialSpeechIssue.capture }
     }
+    #endif
 
     func stop() {
         #if PHRABIT_SPEECH_STREAM
@@ -263,8 +297,10 @@ private final class TrialSpeechCapture {
             self.engine = nil
         }
         #endif
+        #if !PHRABIT_VOICE_PILOT
         recorder?.stop()
         recorder = nil
+        #endif
         if sessionActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             sessionActive = false
@@ -273,12 +309,19 @@ private final class TrialSpeechCapture {
 
     func discard() {
         stop()
+        #if PHRABIT_SPEECH_STREAM
+        streamDeadline = nil
+        stoppedAtLimit = false
+        #endif
+        #if !PHRABIT_VOICE_PILOT
         if let file = recordingURL {
             try? FileManager.default.removeItem(at: file)
             recordingURL = nil
         }
+        #endif
     }
 
+    #if !PHRABIT_VOICE_PILOT
     func takeAudio() throws -> AVAudioFile {
         stop()
         guard let file = recordingURL else { throw TrialSpeechIssue.empty }
@@ -291,9 +334,11 @@ private final class TrialSpeechCapture {
         }
         return try TrialSpeechAudio.checked(audio)
     }
+    #endif
 }
 #endif
 
+#if !PHRABIT_VOICE_PILOT
 extension TrialSpeechAudio {
     static func checked(_ audio: AVAudioFile) throws -> AVAudioFile {
         guard audio.length > 0 else { throw TrialSpeechIssue.silent }
@@ -313,16 +358,27 @@ extension TrialSpeechAudio {
         throw TrialSpeechIssue.silent
     }
 }
+#endif
 
 #if PHRABIT_SPEECH_STREAM
 final class TrialSpeechStream {
-    typealias Input = AsyncThrowingStream<AVReadOnlyAudioPCMBuffer, Error>
+    #if PHRABIT_VOICE_PILOT
+    struct Chunk: Sendable {
+        let buffer: AVReadOnlyAudioPCMBuffer
+        let received: ContinuousClock.Instant
+    }
+    #else
+    typealias Chunk = AVReadOnlyAudioPCMBuffer
+    #endif
+
+    typealias Input = AsyncThrowingStream<Chunk, Error>
     typealias Channel = (stream: Input, continuation: Input.Continuation)
 
     struct Output: Sendable {
         let text: String
         let frames: Int
         let firstInput: ContinuousClock.Instant
+        let lastVoice: ContinuousClock.Instant?
     }
 
     private let input: Input.Continuation
@@ -333,17 +389,28 @@ final class TrialSpeechStream {
     }
 
     static func enqueue(_ chunk: AVReadOnlyAudioPCMBuffer, into input: Input.Continuation) {
-        if case .dropped = input.yield(chunk) {
+        #if PHRABIT_VOICE_PILOT
+        let packet = Chunk(buffer: chunk, received: .now)
+        #else
+        let packet = chunk
+        #endif
+        if case .dropped = input.yield(packet) {
             input.finish(throwing: TrialSpeechIssue.capture)
         }
     }
 
     static func drain(_ stream: Input, limit: TrialSpeechAudio.FrameLimit,
+                      onVoice: (ContinuousClock.Instant) -> Void = { _ in },
                       consume: (AVAudioPCMBuffer) throws -> Void) async throws -> Int {
         var budget = limit
         var signal = false
-        for try await chunk in stream {
+        for try await packet in stream {
             try Task.checkCancellation()
+            #if PHRABIT_VOICE_PILOT
+            let chunk = packet.buffer
+            #else
+            let chunk = packet
+            #endif
             let count = try budget.accept(chunk.frameLength, at: chunk.format.sampleRate)
             guard count > 0 else { continue }
             let buffer = AVAudioPCMBuffer(copying: chunk)
@@ -354,6 +421,21 @@ final class TrialSpeechStream {
             if !signal {
                 signal = TrialSpeechAudio.hasSignal(UnsafeBufferPointer(start: channel, count: count))
             }
+            #if PHRABIT_VOICE_PILOT
+            let window = max(1, Int(limit.sampleRate / 50))
+            var end = count
+            while end > 0 {
+                let start = max(0, end - window)
+                var energy: Float = 0
+                for index in start..<end { energy += channel[index] * channel[index] }
+                if energy.isFinite && energy >= 0.0001 * Float(end - start) {
+                    let tail = Double(chunk.frameLength - end) / limit.sampleRate
+                    onVoice(packet.received.advanced(by: .seconds(-tail)))
+                    break
+                }
+                end = start
+            }
+            #endif
             try consume(buffer)
         }
         try Task.checkCancellation()
@@ -382,7 +464,8 @@ final class TrialSpeechStream {
                             if firstInput == nil { firstInput = ContinuousClock.now }
                         }
                     }
-                    let frames = try await TrialSpeechStream.drain(input.stream, limit: limit) { buffer in
+                    var lastVoice: ContinuousClock.Instant?
+                    let frames = try await TrialSpeechStream.drain(input.stream, limit: limit, onVoice: { lastVoice = $0 }) { buffer in
                         try send(converter.convert(buffer, at: nil))
                     }
                     try send(converter.flush())
@@ -391,7 +474,7 @@ final class TrialSpeechStream {
                     try await analysis.analyzer.finalizeAndFinishThroughEndOfInput()
                     let text = try await analysis.collector.value
                     try Task.checkCancellation()
-                    return Output(text: text, frames: frames, firstInput: firstInput)
+                    return Output(text: text, frames: frames, firstInput: firstInput, lastVoice: lastVoice)
                 } catch {
                     if !Task.isCancelled { analysis.cancel() }
                     throw error

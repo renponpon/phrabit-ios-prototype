@@ -5,6 +5,9 @@ import Foundation
 final class TrialDeviceConnection {
     private final class Confirmation {
         var ticket: PilotTicket?
+        #if PHRABIT_VOICE_PILOT
+        var unusedNonce: String?
+        #endif
     }
 
     private let confirmation = Confirmation()
@@ -26,11 +29,20 @@ final class TrialDeviceConnection {
             try Task.checkCancellation()
             guard route != .register, Self.eligible(eligibility()), body.count <= 2048 else { throw TrialIssue.unavailable }
             let status = 200
-            let reply = try await browser.send(route.rawValue, body: body, headers: [:], expected: status)
+            var headers: [String:String] = [:]
+            #if PHRABIT_VOICE_PILOT
+            if route == .challenge, let previous = ticketStore.unusedNonce {
+                headers["X-Device-Challenge"] = previous
+            }
+            #endif
+            let reply = try await browser.send(route.rawValue, body: body, headers: headers, expected: status)
             if route == .confirm {
                 let ticket = try JSONDecoder().decode(PilotTicket.self, from: reply)
                 guard ticket.valid else { throw TrialIssue.response }
                 ticketStore.ticket = ticket
+                #if PHRABIT_VOICE_PILOT
+                ticketStore.unusedNonce = ticket.nonce
+                #endif
             }
             return .init(status: status, body: reply)
         }

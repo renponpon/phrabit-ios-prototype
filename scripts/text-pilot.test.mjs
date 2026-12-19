@@ -22,6 +22,45 @@ const final = {...partial,reading:"nǐ hǎo"};
 const line = value=>JSON.stringify(value)+"\n";
 const mime = "application/x-ndjson";
 
+test("voice build accepts only the three finalized samples and no audio or metadata",async()=>{
+    const voice = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","voiceSamples",source);
+    const samples = [payload.text,"お祭りは明日ですか？","予約は取り消さないでください。"];
+    const submitted = [];
+    const exchange = (path,body)=>voice({href:page},document,async(url,options)=>{
+        submitted.push(JSON.parse(options.body));
+        if (path===challenge) {
+            assert.equal(options.headers["X-Device-Challenge"],headers["X-Device-Challenge"]);
+            return response(url);
+        }
+        return response(url,line(partial)+line(final),mime);
+    },page,path,JSON.stringify(body),headers,{messageHandlers:{translation:{postMessage(){}}}},samples);
+    await exchange(challenge,{keyHash:"hash",purpose:"device-check"});
+    for (const text of samples) await exchange(translate,{...payload,text});
+    for (const change of [{audio:"data"},{duration:100},{text:"お祭りは"},{text:"予約は取り消してください。"},
+        {text:"個人情報"},{language:"en"},{text:[payload.text]}]) {
+        await assert.rejects(exchange(translate,{...payload,...change}));
+    }
+    assert.deepEqual(submitted.slice(1),samples.map(text=>({...payload,text})));
+    await assert.rejects(send(async()=>assert.fail("old app must reject"),translate,{...payload,text:samples[1]}));
+});
+
+test("voice is a separate build: no other apps, no direct model access and no silent sends",()=>{
+    const read = file=>readFileSync(new URL("../native/ios/TextPilot/"+file,import.meta.url),"utf8");
+    const spec = read("voice.yml");
+    const app = read("VoicePilotApp.swift");
+    assert.doesNotMatch(read("project.yml"),/PHRABIT_VOICE_PILOT|VoicePilotApp|TrialSpeech|UsageDescription/);
+    assert.match(spec,/PHRABIT_TEXT_PILOT PHRABIT_VOICE_PILOT PHRABIT_SPEECH_STREAM/);
+    assert.match(spec,/NSMicrophoneUsageDescription: .*14\.8秒.*端末内.*OpenAI/);
+    assert.doesNotMatch(spec,/^\s+- PilotApp\.swift|UIBackgroundModes|CFBundleURLTypes|NSAppTransportSecurity|\.appex/m);
+    assert.doesNotMatch(app,/URLSession|AVAudioRecorder|SFSpeechRecognizer|UserDefaults|print\(|api\.openai/);
+    assert.equal(app.match(/service\.translate\(/g)?.length,1);
+    assert.match(app,/try await speech\.finishStream\(\)[\s\S]+PilotSentence\.match\(transcript, expected: prompt\)/);
+    assert.match(app,/if timedOut \{\s+phase = \.confirming/);
+    assert.match(app,/guard phase == \.confirming, current\?\.automatic == true, canUseTicket/);
+    assert.match(app,/\.onAppear \{ session\.markVisible\(trial\.id\)/);
+    assert.match(app,/voiceEnd\.duration\(to: displayed\) <= \.milliseconds\(1500\)/);
+});
+
 test("four same-origin endpoints preserve signed bytes, never forward unrelated headers",async()=>{
     for (const [path,body] of [[challenge,{keyHash:"key",purpose:"device-check"}],
         ["/api/ios/guest/device-check",{challengeId:"id",keyHash:"key",proof:"AQ=="}],

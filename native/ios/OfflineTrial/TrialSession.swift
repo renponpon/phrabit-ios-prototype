@@ -9,6 +9,17 @@ enum TrialIssue: Error {
 
 enum PilotSentence {
     static let text = "この授業は途中からでも参加できますか？"
+    #if PHRABIT_VOICE_PILOT
+    static let samples = [text, "お祭りは明日ですか？", "予約は取り消さないでください。"]
+
+    static func match(_ transcript: String, expected: String) -> String? {
+        guard samples.contains(expected), transcript.utf8.count <= 256 else { return nil }
+        let spaces = CharacterSet(charactersIn: " 　")
+        var compact = transcript.components(separatedBy: spaces).joined()
+        if let last = compact.last, "。？?.！!".contains(last) { compact.removeLast() }
+        return compact == String(expected.dropLast()) ? expected : nil
+    }
+    #endif
 }
 
 struct PilotTicket: Decodable {
@@ -172,12 +183,19 @@ struct TrialTextGateway {
 final class TrialVerifiedTextService: TrialTextService {
     private let gateway: TrialTextGateway
     #if PHRABIT_TEXT_PILOT
-    private var prepared: (id: String, nonce: String, deadline: ContinuousClock.Instant)?
-    func prepare(_ ticket: PilotTicket, started: ContinuousClock.Instant) throws -> TrialTextRequest {
+    private var prepared: (id: String, nonce: String, deadline: ContinuousClock.Instant, text: String)?
+    func prepare(_ ticket: PilotTicket, started: ContinuousClock.Instant,
+                 text: String = PilotSentence.text) throws -> TrialTextRequest {
         try checkAccess()
         guard prepared == nil, ticket.valid else { throw TrialIssue.response }
-        prepared = (ticket.requestId, ticket.nonce, started.advanced(by: .seconds(24)))
-        return TrialTextRequest(text: PilotSentence.text, language: "zh", requestId: ticket.requestId)
+        let deadline = started.advanced(by: .seconds(24))
+        #if PHRABIT_VOICE_PILOT
+        guard PilotSentence.samples.contains(text), ContinuousClock.now < deadline else { throw TrialIssue.input }
+        #else
+        guard text == PilotSentence.text else { throw TrialIssue.input }
+        #endif
+        prepared = (ticket.requestId, ticket.nonce, deadline, text)
+        return TrialTextRequest(text: text, language: "zh", requestId: ticket.requestId)
     }
     #endif
     private let currentAccess: () -> TrialTextAccess
@@ -195,7 +213,9 @@ final class TrialVerifiedTextService: TrialTextService {
 
     func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
         try checkAccess()
-        #if PHRABIT_TEXT_PILOT
+        #if PHRABIT_VOICE_PILOT
+        guard PilotSentence.samples.contains(request.text), request.language == "zh" else { throw TrialIssue.input }
+        #elseif PHRABIT_TEXT_PILOT
         guard request.text == PilotSentence.text, request.language == "zh" else { throw TrialIssue.input }
         #endif
         guard ["zh", "traditional", "en"].contains(request.language),
@@ -206,8 +226,14 @@ final class TrialVerifiedTextService: TrialTextService {
         let body = try JSONEncoder().encode(request)
         guard body.count <= 2048 else { throw TrialIssue.input }
         #if PHRABIT_TEXT_PILOT
-        guard let ticket = prepared, ticket.id == request.requestId else { throw TrialIssue.unavailable }
+        guard let ticket = prepared, ticket.id == request.requestId, ticket.text == request.text else {
+            throw TrialIssue.unavailable
+        }
         prepared = nil
+        #if PHRABIT_VOICE_PILOT
+        guard ContinuousClock.now < ticket.deadline else { throw TrialIssue.unavailable }
+        let nonce = ticket.nonce
+        #else
         let nonce: String
         if ContinuousClock.now < ticket.deadline {
             nonce = ticket.nonce
@@ -215,6 +241,7 @@ final class TrialVerifiedTextService: TrialTextService {
             nonce = try await gateway.challenge(request.requestId)
             guard nonce != ticket.nonce else { throw TrialIssue.response }
         }
+        #endif
         #else
         let nonce = try await gateway.challenge(request.requestId)
         #endif
@@ -226,6 +253,9 @@ final class TrialVerifiedTextService: TrialTextService {
             .joined(separator: "\n")
         let signature = try await gateway.sign(Data(SHA256.hash(data: Data(payload.utf8))))
         try checkAccess()
+        #if PHRABIT_VOICE_PILOT
+        guard ContinuousClock.now < ticket.deadline else { throw TrialIssue.unavailable }
+        #endif
         guard (1...1024).contains(signature.count) else { throw TrialIssue.response }
         let data = try await gateway.deliver(body, nonce, signature.base64EncodedString())
         try checkAccess()

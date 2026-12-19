@@ -10,13 +10,14 @@ import tempfile
 from pathlib import Path
 
 from account_distribution import PilotError, export_options, require, run, sign_pilot_package, take, upload
-from offline_distribution import BLOCKED_KEYS, check_entitlements
+from offline_distribution import BLOCKED_KEYS, MIC_KEYS, check_entitlements
 from text_pilot_profile import ATTEST, BUNDLE, PILOT, check_config, validate_profile
 
 
 REPO = "renponpon/phrabit-ios-prototype"
 WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
 APP = "PhrabitTextPilot"
+VOICE_BUILD = "15.1"
 FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 
@@ -33,7 +34,10 @@ def context(env, stage):
     number, attempt = env["GITHUB_RUN_NUMBER"], env["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
-    return str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
+    version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
+    if env.get("VOICE_PILOT") or int(number) >= 5:
+        require(version == VOICE_BUILD == env.get("VOICE_PILOT"), "voice build not approved")
+    return version
 
 
 def configuration(encoded, digest):
@@ -51,8 +55,16 @@ def check_info(info, version, host):
             info["CFBundleExecutable"] == APP and info["UIDeviceFamily"] == [1], "pilot app")
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
     require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host), "preview host")
-    require(not (BLOCKED_KEYS | {"NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
-                                "UIFileSharingEnabled"}).intersection(info), "unexpected capability")
+    blocked = BLOCKED_KEYS
+    if version == VOICE_BUILD:
+        require(info.get("MinimumOSVersion") == "27.0" and
+                all(isinstance(info.get(key), str) and "端末内" in info[key] for key in MIC_KEYS) and
+                "14.8秒" in info["NSMicrophoneUsageDescription"] and
+                "OpenAI" in info["NSMicrophoneUsageDescription"], "voice disclosure")
+        blocked = BLOCKED_KEYS - MIC_KEYS
+    require(not (blocked | {"NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
+                            "UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"}).intersection(info),
+            "unexpected capability")
 
 
 def signing_identity(app):
@@ -73,6 +85,8 @@ def inspect(app, version, host, team=None, certificate=None):
             "pilot components")
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
             b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
+    if version == VOICE_BUILD:
+        require(b"AVAudioEngine" in binary and b"SpeechAnalyzer" in binary, "on-device voice stream")
     if team is None:
         require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(), "unsigned")
         return
@@ -135,7 +149,8 @@ def main(stage):
         upload(package)
         return
     if stage in ("verify", "project"):
-        run("xcodegen", "generate", "--spec", PILOT / "project.yml", "--project", PILOT, stage="pilot project")
+        spec = "voice.yml" if version == VOICE_BUILD else "project.yml"
+        run("xcodegen", "generate", "--spec", PILOT / spec, "--project", PILOT, stage="pilot project")
     if stage == "project":
         return
     with tempfile.TemporaryDirectory(dir=runner) as folder:

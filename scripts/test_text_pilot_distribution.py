@@ -77,6 +77,23 @@ class TextPilotDistributionTests(unittest.TestCase):
             with self.assertRaises(PilotError):
                 pilot.check_info({**info, key: value}, "12.1", self.host)
 
+    def test_voice_requires_explicit_version_and_local_processing(self):
+        voice = dict(self.env, GITHUB_RUN_NUMBER="5", VOICE_PILOT="15.1")
+        self.assertEqual(pilot.context(voice, "verify"), "15.1")
+        for invalid in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_NUMBER": "4"}, {"VOICE_PILOT": ""}):
+            with self.assertRaises(PilotError):
+                pilot.context({**voice, **invalid}, "sign")
+        info = dict(CFBundleIdentifier="com.phrabit.accounts", CFBundleExecutable="PhrabitTextPilot",
+                    CFBundleVersion="15.1", CFBundleShortVersionString="0.1.0", UIDeviceFamily=[1],
+                    PhrabitTextPilotHost=self.host, MinimumOSVersion="27.0",
+                    NSMicrophoneUsageDescription="端末内で14.8秒、例文だけOpenAIへ",
+                    NSSpeechRecognitionUsageDescription="日本語を端末内で認識")
+        pilot.check_info(info, "15.1", self.host)
+        for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "UIBackgroundModes",
+                    "NSAppTransportSecurity", "CFBundleURLTypes", "MinimumOSVersion", "ITSAppUsesNonExemptEncryption"):
+            with self.assertRaises(PilotError):
+                pilot.check_info({**info, key: "unexpected"}, "15.1", self.host)
+
     def test_no_other_secrets_or_distribution(self):
         root = Path(__file__).resolve().parents[1]
         flow = (root / ".github/workflows/ios-text-pilot-internal.yml").read_text(encoding="utf-8")

@@ -1,0 +1,50 @@
+name: PhrabitTextPilot
+options:
+  deploymentTarget:
+    iOS: "27.0"
+  developmentLanguage: ja
+targets:
+  PhrabitTextPilot:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: TextPilot.xcconfig
+      Release: TextPilot.xcconfig
+    sources:
+      - VoicePilotApp.swift
+      - PilotBrowser.swift
+      - TrialDeviceConnection.swift
+      - ../OfflineTrial/TrialSession.swift
+      - ../OfflineTrial/TrialSpeech.swift
+      - ../OfflineTrial/TrialSpeechPolicy.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift
+      - ../PhrabitCapture/App/Assets.xcassets
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PHRABIT_TEXT_PILOT PHRABIT_VOICE_PILOT PHRABIT_SPEECH_STREAM"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Voice-Info.plist
+      properties:
+        CFBundleDisplayName: Phrabit 音声検証
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"
+        NSMicrophoneUsageDescription: 最長14.8秒の音声を端末内で文字にします。録音は保存・送信せず、操作後に一致した例文のみをOpenAIに送ります。
+        NSSpeechRecognitionUsageDescription: 端末内だけで日本語の音声を認識します。途中の認識結果は送りません。
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+schemes:
+  PhrabitTextPilot:
+    build:
+      targets:
+        PhrabitTextPilot: all
