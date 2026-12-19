@@ -18,6 +18,7 @@ REPO = "renponpon/phrabit-ios-prototype"
 WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
 APP = "PhrabitTextPilot"
 VOICE_BUILD = "16.1"
+DAILY_BUILD = "17.1"
 FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 
@@ -36,7 +37,7 @@ def context(env, stage):
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
     version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
     if env.get("VOICE_PILOT") or int(number) >= 5:
-        require(version == VOICE_BUILD == env.get("VOICE_PILOT"), "voice build not approved")
+        require(version in (VOICE_BUILD, DAILY_BUILD) and version == env.get("VOICE_PILOT"), "voice build not approved")
     return version
 
 
@@ -56,12 +57,15 @@ def check_info(info, version, host):
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
     require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host), "preview host")
     blocked = BLOCKED_KEYS
-    if version == VOICE_BUILD:
+    if version in (VOICE_BUILD, DAILY_BUILD):
         require(info.get("MinimumOSVersion") == "27.0" and
                 all(isinstance(info.get(key), str) and "端末内" in info[key] for key in MIC_KEYS) and
                 "14.8秒" in info["NSMicrophoneUsageDescription"] and
                 "OpenAI" in info["NSMicrophoneUsageDescription"], "voice disclosure")
         blocked = BLOCKED_KEYS - MIC_KEYS
+    if version == DAILY_BUILD:
+        require("音声は保存・送信しません" in info["NSMicrophoneUsageDescription"] and
+                "確認した日本語だけ" in info["NSMicrophoneUsageDescription"], "daily disclosure")
     require(not (blocked | {"NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
                             "UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"}).intersection(info),
             "unexpected capability")
@@ -96,8 +100,12 @@ def inspect(app, version, host, team=None, certificate=None):
             "pilot components")
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
             b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
-    if version == VOICE_BUILD:
+    if version in (VOICE_BUILD, DAILY_BUILD):
         verify_voice_symbols(app / APP)
+    if version == DAILY_BUILD:
+        require(b"phrabit-daily-zh-v1" in binary and
+                all((app / name).is_file() for name in ("Meaning.js", "Quality.js", "StudyNotes.js", "PrivacyInfo.xcprivacy")),
+                "daily resources")
     if team is None:
         require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(), "unsigned")
         return
@@ -160,7 +168,7 @@ def main(stage):
         upload(package)
         return
     if stage in ("verify", "project"):
-        spec = "voice.yml" if version == VOICE_BUILD else "project.yml"
+        spec = {VOICE_BUILD: "voice.yml", DAILY_BUILD: "daily.yml"}.get(version, "project.yml")
         run("xcodegen", "generate", "--spec", PILOT / spec, "--project", PILOT, stage="pilot project")
     if stage == "project":
         return

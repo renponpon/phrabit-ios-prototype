@@ -22,6 +22,39 @@ const final = {...partial,reading:"nǐ hǎo"};
 const line = value=>JSON.stringify(value)+"\n";
 const mime = "application/x-ndjson";
 
+test("daily mode needs its own page, consented final Japanese text and no extra fields",async()=>{
+    const exchange = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","dailyBeta",source);
+    const submitted = [];
+    const marker = {getElementById:id=>id==="phrabit-daily-zh-v1"};
+    const sendDaily = (patch,doc=marker,path=translate)=>exchange({href:page},doc,async(url,options)=>{
+        assert.equal(options.headers.Accept,"application/json");
+        submitted.push(JSON.parse(options.body));
+        return response(url,JSON.stringify(final));
+    },page,path,JSON.stringify({...payload,...patch}),headers,{},true);
+    const text = "このバスは駅にも止まりますか？";
+    assert.equal((await sendDaily({text})).status,200);
+    await assert.rejects(sendDaily({text},document));
+    await assert.rejects(sendDaily({text},marker,"/api/beta/challenge"));
+    for (const invalid of [{audio:"recording"},{seconds:1},{language:"traditional"},{text:"番号１ ２３４５"},
+        {text:"暗証番号"},{text:"a@b.example"},{text:"あ".repeat(49)},{text:"テスト\n"},{text:"テスト\u200b"}])
+        await assert.rejects(sendDaily(invalid));
+    assert.deepEqual(submitted,[{...payload,text}]);
+    await assert.rejects(send(async()=>assert.fail("wrong build"),translate,{...payload,text},page,marker));
+});
+
+test("daily bundle keeps one translation screen, private study and no enrollment or direct cloud keys",()=>{
+    const read = path=>readFileSync(new URL("../native/ios/TextPilot/"+path,import.meta.url),"utf8");
+    const spec=read("daily.yml");
+    for (const required of ["PHRABIT_DAILY_BETA","PHRABIT_SPEECH_STREAM","PHRABIT_FIXED_LAB","TrialShortcut.swift",
+        "TrialStudyViews.swift","TrialScreen.swift","TrialDeck.swift","TrialDeviceConnection.swift","DailyBeta.swift",
+        "Meaning.js","Quality.js","StudyNotes.js","PrivacyInfo.xcprivacy","確認した日本語だけ"]) assert.ok(spec.includes(required));
+    assert.doesNotMatch(spec,/VoicePilotApp|PilotApp\.swift|LabApp\.swift|UIBackgroundModes|NSAppTransportSecurity|\.appex/);
+    const daily=read("DailyBeta.swift");
+    assert.match(daily,/WindowGroup \{ TrialScreen\(\)/);
+    assert.match(daily,/confirmPreparedDevice\(\)/);
+    assert.doesNotMatch(daily,/URLSession|generateKey|api\.openai|UserDefaults|\.register\(/);
+});
+
 test("voice build accepts only the three finalized samples and no audio or metadata",async()=>{
     const voice = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","voiceSamples",source);
     const samples = [payload.text,"お祭りは明日ですか？","予約は取り消さないでください。"];

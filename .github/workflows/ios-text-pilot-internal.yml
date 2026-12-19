@@ -24,7 +24,7 @@ concurrency:
   group: ios-accounts-only
   cancel-in-progress: false
 env:
-  VOICE_PILOT: "16.1"
+  VOICE_PILOT: "17.1"
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   REVIEWED_SHA: ${{ inputs.expected_commit }}
   OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
@@ -51,6 +51,7 @@ jobs:
             native/ios/TextPilot/PilotChecks.swift -o "$RUNNER_TEMP/checks"
           "$RUNNER_TEMP/checks"
           bash scripts/check-voice-pilot.sh
+          bash scripts/check-daily-beta.sh
           if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
           python3 -B scripts/text_pilot_distribution.py verify
   internal:

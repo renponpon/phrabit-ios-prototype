@@ -1,6 +1,12 @@
 import Foundation
 
 enum PilotOrigin {
+    #if PHRABIT_DAILY_BETA
+    static let marker = "phrabit-daily-zh-v1"
+    #else
+    static let marker = "phrabit-fixed-zh-once-v1"
+    #endif
+
     static func page(host: String) -> URL? {
         guard host.range(of: #"\Aphrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app\z"#,
                          options: .regularExpression) != nil, host.utf8.count <= 74 else { return nil }
@@ -118,8 +124,8 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         Task {
             guard token == revision, web.url == page else { return }
             let valid = try? await web.callAsyncJavaScript(
-                "return location.href === expected && !!document.getElementById('phrabit-fixed-zh-once-v1')",
-                arguments: ["expected": page.absoluteString], in: nil, contentWorld: world)
+                "return location.href === expected && !!document.getElementById(marker)",
+                arguments: ["expected": page.absoluteString, "marker": PilotOrigin.marker], in: nil, contentWorld: world)
             guard token == revision, web.url == page else { return }
             ready = valid as? Bool == true
             message = ready ? "本人用の検証先に接続しました。" : "検証ページを確認できませんでした。"
@@ -170,7 +176,9 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
         #endif
         var arguments: [String:Any] = ["expected":page.absoluteString, "path":path, "body":value, "headers":headers]
-        #if PHRABIT_VOICE_PILOT
+        #if PHRABIT_DAILY_BETA
+        arguments["dailyBeta"] = true
+        #elseif PHRABIT_VOICE_PILOT
         arguments["voiceSamples"] = PilotSentence.samples
         #endif
         let result: Any?
@@ -216,7 +224,9 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
 
     private static let exchange = #"""
-    if (location.href !== expected || !document.getElementById("phrabit-fixed-zh-once-v1") ||
+    const daily = typeof dailyBeta !== "undefined" && dailyBeta === true;
+    if (location.href !== expected || !document.getElementById(daily ? "phrabit-daily-zh-v1" : "phrabit-fixed-zh-once-v1") ||
+        (daily && path === "/api/beta/challenge") ||
         !["/api/ios/guest/challenge","/api/ios/guest/device-check",
           "/api/beta/challenge","/api/beta/translate"].includes(path)) throw Error("origin");
     const payload = JSON.parse(body);
@@ -227,14 +237,19 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
         throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
-    const voice = typeof voiceSamples !== "undefined" && Array.isArray(voiceSamples);
+    const voice = daily || (typeof voiceSamples !== "undefined" && Array.isArray(voiceSamples));
     if ((path === "/api/beta/challenge" || (voice && path === "/api/ios/guest/challenge")) &&
         headers["X-Device-Challenge"] !== undefined) {
         if (!/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"])) throw Error("challenge");
         outgoing["X-Device-Challenge"] = headers["X-Device-Challenge"];
     }
     if (path === "/api/beta/translate") {
-        if ((voice ? !voiceSamples.includes(payload.text) : payload.text !== "この授業は途中からでも参加できますか？") ||
+        const dailyAllowed = daily && typeof payload.text === "string" && payload.text.length <= 48 &&
+            payload.text.trim() === payload.text && payload.text.normalize("NFC") === payload.text &&
+            /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(payload.text) &&
+            !/[^\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー々0-9０-９ 　、。？！?!・「」『』（）,.]/u.test(payload.text) &&
+            !/\d{5}|パスワード|暗証番号|認証コード|クレジットカード|電話番号|メールアドレス|マイナンバー/u.test(payload.text.normalize("NFKC").replace(/[ 　、。・,.]/gu,""));
+        if ((daily ? !dailyAllowed : voice ? !voiceSamples.includes(payload.text) : payload.text !== "この授業は途中からでも参加できますか？") ||
             payload.language !== "zh" ||
             !/^[a-f0-9]{64}$/.test(headers["X-Device-Challenge"]) ||
             !/^[a-zA-Z0-9+/]{1,1366}={0,2}$/.test(headers["X-Device-Proof"] ?? "")) throw Error("sample");

@@ -77,7 +77,7 @@ struct TrialScreen: View {
             Text("フレービット").font(.caption).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
             Button { model.presented = .setup } label: {
-                Text(model.onlineEnabled ? "手入力オンライン" : "端末内").font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
+                Text(model.connectionTitle).font(.footnote.bold()).padding(.horizontal, 14).padding(.vertical, 9)
                     .foregroundStyle(Color.mist).background(Color.panel, in: Capsule())
             }.disabled(!model.idle)
             Button { model.presented = .setup } label: {
@@ -135,6 +135,16 @@ private struct TrialSetup: View {
     var body: some View {
         NavigationStack {
             List {
+                #if PHRABIT_DAILY_BETA
+                Section("中国語・簡体のみ（任意）") {
+                    if model.connectedDaily {
+                        Button("オンライン接続を解除", role: .destructive) { model.disconnectDaily() }
+                        Text("音声は端末内で文字にします。送信ボタンを押すまで日本語は送りません。").font(.footnote)
+                    } else {
+                        NavigationLink("オンライン翻訳を設定") { DailyConnectionView(model: model) }
+                    }
+                }.disabled(!model.idle)
+                #endif
                 if model.offersOnline {
                     Section {
                         Toggle("手入力のオンライン翻訳を許可", isOn: Binding(
@@ -156,7 +166,7 @@ private struct TrialSetup: View {
                 } header: {
                     Text("初回のみ・通信できる場所で")
                 } footer: {
-                    Text("最初は使う言語だけで十分です。準備だけでは録音しません。音声認識と音声からの翻訳は端末内で行います。")
+                    Text("最初は使う言語だけで十分です。準備だけでは録音しません。音声認識は端末内で行います。")
                 }.disabled(!model.idle)
                 if !model.idle {
                     ProgressView(model.message.isEmpty ? model.phase.rawValue : model.message)
@@ -221,6 +231,18 @@ private struct TrialHome: View {
             ScrollView {
                 VStack(spacing: 16) {
                     editor.id("editor")
+                    #if PHRABIT_DAILY_BETA
+                    if model.usesDaily && model.idle && !model.input.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(model.dailyRestriction ?? "入力欄の日本語だけを送ります。個人情報がないか確認してください。")
+                                .font(.footnote).foregroundStyle(Color.mist)
+                            Button("OpenAIに送信して翻訳") {
+                                editing = false
+                                model.sendDaily()
+                            }.buttonStyle(TrialButton()).disabled(model.dailyRestriction != nil)
+                        }
+                    }
+                    #endif
                     if let retry = model.retryText {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("今回聞き取った日本語").font(.caption).foregroundStyle(Color.mist)
@@ -285,13 +307,22 @@ private struct TrialHome: View {
             HStack(spacing: 0) {
                 if model.idle {
                     action("例文", "text.bubble") { editing = false; model.presented = .examples }
+                    #if PHRABIT_DAILY_BETA
+                    action(model.usesDaily ? "端末内翻訳" : "翻訳", "paperplane") { editing = false; model.submit() }
+                        .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    #else
                     action(model.manualOnline ? "送信して翻訳" : "翻訳", "paperplane") { editing = false; model.submit() }
                         .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    #endif
                     action("音声", "mic") { editing = false; model.beginVoice() }
                 } else {
                     action("キャンセル", "xmark") { model.cancel() }
                     if model.phase == .recording {
+                        #if PHRABIT_DAILY_BETA
+                        action(model.usesDaily ? "停止して確認" : "停止して翻訳", "stop.fill") { model.finishVoice() }
+                        #else
                         action("停止して翻訳", "stop.fill") { model.finishVoice() }
+                        #endif
                             .background(Color.iris.opacity(0.22))
                     }
                 }

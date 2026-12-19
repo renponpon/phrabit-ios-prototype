@@ -219,6 +219,128 @@ struct TrialChecks {
         precondition(settings.string(forKey: "OfflineTrial.target") == previousTarget)
     }
 
+    #if PHRABIT_DAILY_BETA
+    @MainActor
+    private final class DailyMock: DailyTransport {
+        var prepared = 0
+        var closed = false
+        var requests: [String] = []
+        var wait = false
+        var reject = false
+        var blocked = false
+        func prepareDevice() { prepared += 1 }
+        func invalidate() {}
+        func close() { closed = true }
+
+        func translate(_ text: String) async throws -> TrialTextResult {
+            precondition(!closed)
+            if blocked { throw DailyPreparationIssue.closed }
+            requests.append(text)
+            if wait { try await Task.sleep(for: .seconds(30)) }
+            if reject { throw VoiceDeliveryIssue.quality }
+            let nonce = String(repeating: "a", count: 64)
+            let identifier = UUID().uuidString.lowercased()
+            let gateway = TrialTextGateway(challenge: { _ in throw TrialIssue.unavailable },
+                sign: { digest in precondition(digest.count == 32); return Data([1]) },
+                deliver: { body, challenge, signature in
+                    let fields = try JSONDecoder().decode([String:String].self, from: body)
+                    precondition(fields == ["text":text, "language":"zh", "requestId":identifier])
+                    precondition(challenge == nonce && signature == "AQ==")
+                    return try JSONEncoder().encode(["requestId":identifier, "text":"请再给我一点水。",
+                                                     "reading":"Qǐng zài gěi wǒ yī diǎn shuǐ."])
+                })
+            let service = TrialVerifiedTextService(gateway: gateway) {
+                TrialTextAccess(textConsent: true, deviceVerified: true, regionAllowed: true, ageAllowed: true, connected: true)
+            }
+            let ticket = PilotTicket(status: "verified", requestId: identifier, nonce: nonce)
+            let request = try service.prepare(ticket, started: ContinuousClock.now, text: text)
+            let result = try await service.translate(request)
+            let replay = try? await service.translate(request)
+            precondition(replay == nil)
+            return result
+        }
+    }
+
+    private static func checkDaily(resources: URL, directory: URL, settings: UserDefaults) async throws {
+        let mic = TrialFakeVoice()
+        let apple = TrialFakeTranslator()
+        let remote = DailyMock()
+        let model = TrialSession(directory: directory, resources: resources, translator: apple, speech: mic, settings: settings)
+        precondition(!model.attachDaily(remote))
+        model.scene(.active)
+        try await eventually { !model.readingDeck }
+        model.changeLanguage(.zh)
+        model.edit("本人が書いた下書き")
+        model.sendDaily()
+        precondition(remote.requests.isEmpty && model.attachDaily(remote))
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.cancel()
+        precondition(model.input == "本人が書いた下書き" && remote.requests.isEmpty)
+        settings.set(true, forKey: TrialLaunch.optIn)
+        defer { settings.removeObject(forKey: TrialLaunch.optIn) }
+        model.changeTab(.library)
+        mic.transcript = "水をもう少し"
+        TrialLaunch.enqueue()
+        model.handleShortcut()
+        try await eventually { model.phase == .recording }
+        model.finishVoice(automatic: true)
+        try await eventually { model.idle }
+        precondition(model.tab == .home && model.input == mic.transcript && model.automaticStop)
+        precondition(remote.prepared == 2 && remote.requests.isEmpty && apple.inputs.isEmpty)
+        let edited = "水をもう少しください。"
+        model.edit(edited)
+        model.sendDaily()
+        model.sendDaily()
+        try await eventually { model.idle }
+        precondition(remote.requests == [edited] && model.answer?.text == "请再给我一点水。")
+        precondition(model.resultRoute == "Terra" && model.answer?.reading?.isEmpty == false)
+        model.sendDaily()
+        model.save()
+        model.changeTab(.library)
+        guard let card = model.deck?.cards.first else { preconditionFailure("missing card") }
+        precondition(card.phrase.source == edited)
+        model.changeTab(.practice)
+        model.grade(card.id, .good)
+        let restored = try TrialDeck.read(directory: directory)
+        precondition(restored.cards.count == 1 && restored.studyDays.count == 1)
+        model.changeTab(.home)
+        for invalid in ["暗証番号", "番号０９０ １２３４", "連絡先@example.org", String(repeating: "あ", count: 49)] {
+            model.edit(invalid)
+            model.sendDaily()
+            precondition(model.idle && model.dailyRestriction != nil)
+        }
+        model.edit("お箸をもう１膳いただけますか？")
+        model.sendDaily()
+        try await eventually { model.idle }
+        precondition(model.answer?.confirmed == true && remote.requests == [edited])
+        model.edit("窓を開けないでください。")
+        remote.blocked = true
+        model.sendDaily()
+        try await eventually { model.idle }
+        precondition(remote.requests == [edited] && model.message.contains("未送信") && model.dailyRestriction == nil)
+        remote.blocked = false
+        remote.reject = true
+        model.sendDaily()
+        try await eventually { model.idle }
+        precondition(remote.requests.count == 2 && model.answer == nil && model.message.contains("品質"))
+        model.sendDaily()
+        precondition(model.idle && remote.requests.count == 2)
+        model.edit("海が見える部屋ですか？")
+        remote.wait = true
+        model.sendDaily()
+        try await eventually { remote.requests.count == 3 }
+        model.scene(.background)
+        model.scene(.active)
+        precondition(model.idle && model.answer == nil && !model.onlineInFlight)
+        model.disconnectDaily()
+        precondition(remote.closed && !model.connectedDaily && remote.requests.count == 3)
+        apple.output = "可以看到海吗？"
+        model.submit()
+        try await eventually { model.idle }
+        precondition(apple.inputs == ["海が見える部屋ですか？"] && remote.requests.count == 3)
+    }
+    #else
     private static func checkGateway() async throws {
         for invalidHost in ["localhost", "phrabit.com", "https://example.invalid",
                             "phrabit-text-pilot-abcdef-demo.vercel.app.example.invalid"] {
@@ -273,6 +395,7 @@ struct TrialChecks {
         precondition(!TrialTextResult(requestId: "sample", text: "你好", reading: nil).isValid(for: "en"))
     }
 
+    #endif
     private static func checkRouting(resources: URL, directory: URL, settings: UserDefaults) async throws {
         let service = TrialFakeService()
         let apple = TrialFakeTranslator()
@@ -406,7 +529,11 @@ struct TrialChecks {
         unsafe.choose(1)
         precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
+        #if PHRABIT_DAILY_BETA
+        try await checkDaily(resources: resources, directory: root.appendingPathComponent("Daily"), settings: settings)
+        #else
         try await checkGateway()
+        #endif
         try await checkRouting(resources: resources, directory: root.appendingPathComponent("Router"), settings: settings)
         try await checkMeasurement(rules, resources: resources, directory: directory, settings: settings)
         precondition(!manager.fileExists(atPath: directory.path))

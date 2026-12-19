@@ -130,7 +130,7 @@ final class TrialSpeech {
         try await policy.run(.begin) { ticket in
             let transcriber = try await TrialSpeechAnalysis.installedModule { try policy.check(ticket) }
             try policy.check(ticket)
-            #if !PHRABIT_VOICE_PILOT
+            #if !PHRABIT_VOICE_PILOT || PHRABIT_DAILY_BETA
             if AVAudioApplication.shared.recordPermission == .undetermined {
                 let granted = await AVAudioApplication.requestRecordPermission()
                 try policy.check(ticket)
