@@ -110,22 +110,26 @@ struct TrialTextResult: Decodable, Sendable {
             throw VoiceDeliveryIssue.format
         }
         guard identifier == requestID else { throw VoiceDeliveryIssue.binding }
-        let translation = TrialTextResult(requestId: identifier, text: text, reading: nil)
-        guard translation.isValid(for: "zh"),
-              text.range(of: #"[^\p{Han}\p{P} ]"#, options: .regularExpression) == nil else {
+        let punctuation = CharacterSet.punctuationCharacters.union(CharacterSet(charactersIn: " "))
+        let characters = text.unicodeScalars.filter { $0.properties.isIdeographic }.count
+        guard (1...512).contains(text.utf16.count), characters > 0,
+              text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic || punctuation.contains($0) }) else {
             throw VoiceDeliveryIssue.format
         }
         guard let rawReading = fields["reading"] else {
             throw VoiceDeliveryIssue.reading
         }
-        let reading = rawReading.precomposedStringWithCanonicalMapping
-            .replacingOccurrences(of: #"\p{Zs}"#, with: " ", options: .regularExpression)
-        let result = TrialTextResult(requestId: identifier, text: text, reading: reading)
-        let characters = text.unicodeScalars.filter { $0.properties.isIdeographic }.count
+        var reading = ""
+        for scalar in rawReading.precomposedStringWithCanonicalMapping.unicodeScalars {
+            reading.unicodeScalars.append(scalar.properties.generalCategory == .spaceSeparator ? " " : scalar)
+        }
+        let alphabet = "abcdefghijklmnopqrstuvwxyzüāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ"
+        let allowed = punctuation.union(CharacterSet(charactersIn: alphabet + alphabet.uppercased()))
         let syllables = reading.split { !$0.isLetter }
-        guard result.isValid(for: "zh"), characters > 0, syllables.count == characters,
+        guard (1...512).contains(reading.utf16.count), reading.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              syllables.count == characters,
               syllables.allSatisfy({ $0.count <= 7 }) else { throw VoiceDeliveryIssue.reading }
-        return result
+        return TrialTextResult(requestId: identifier, text: text, reading: reading)
     }
     #endif
 

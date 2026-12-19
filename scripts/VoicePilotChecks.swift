@@ -18,6 +18,15 @@ struct VoicePilotChecks {
         ]
         let exampleID = UUID().uuidString
         let third = ["requestId": exampleID, "text": examples[2].0, "reading": examples[2].1]
+        let legacy = TrialTextResult(requestId: exampleID, text: examples[2].0, reading: examples[2].1)
+        let withoutStop = TrialTextResult(requestId: exampleID, text: String(examples[2].0.dropLast()), reading: examples[2].1)
+        print("Legacy synthetic voice validation: with stop \(legacy.isValid(for: "zh")), without stop \(withoutStop.isValid(for: "zh"))")
+        for ending in ["。", ".", "？", "！", ""] {
+            let text = withoutStop.text + ending
+            let data = try JSONEncoder().encode(["requestId": exampleID, "text": text, "reading": examples[2].1])
+            let accepted = try TrialTextResult.verifiedVoice(data, requestID: exampleID)
+            precondition(accepted.text == text && accepted.reading == examples[2].1)
+        }
         for space in ["\u{00A0}", "\u{202F}", "\u{3000}"] {
             var variant = third
             variant["reading"] = examples[2].1.replacingOccurrences(of: " ", with: space)
@@ -26,6 +35,8 @@ struct VoicePilotChecks {
         }
         let invalidResults: [([String:String], VoiceDeliveryIssue)] = [
             (["requestId": "other"], .binding), (["text": "取り消す"], .format),
+            (["text": "请不要取消预约カ"], .format), (["text": "请不要取消预订\u{200B}"], .format),
+            (["text": "请不要取消预约A"], .format), (["text": "。"], .format),
             (["reading": ""], .reading), (["reading": "Qǐng bù yào."], .reading),
             (["reading": "Qǐng bù yào qǔ xiāo yù dìng ma."], .reading), (["extra":"value"], .format),
             (["reading": "Qǐng\u{200B}bù yào qǔ xiāo yù dìng."], .reading),
