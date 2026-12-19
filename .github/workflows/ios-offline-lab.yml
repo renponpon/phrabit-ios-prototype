@@ -102,3 +102,7 @@ jobs:
           for key in UIBackgroundModes CFBundleURLTypes NSAppTransportSecurity; do
             if plutil -extract "$key" json -o /dev/null "$app/Info.plist" 2>/dev/null; then exit 1; fi
           done
+      - name: Type-check both speech paths and compare synthetic audio with installed models only
+        working-directory: scripts
+        timeout-minutes: 3
+        run: bash check-speech-replay.sh

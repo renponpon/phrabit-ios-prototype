@@ -97,6 +97,28 @@ final class TrialSpeechPolicy {
 }
 
 enum TrialSpeechAudio {
+    static let limitMilliseconds = 14_800
+
+    struct FrameLimit {
+        let sampleRate: Double
+        private(set) var frames = 0
+
+        init(sampleRate: Double) throws {
+            guard sampleRate.isFinite, sampleRate > 0, sampleRate <= 384_000 else {
+                throw TrialSpeechIssue.capture
+            }
+            self.sampleRate = sampleRate
+        }
+
+        mutating func accept(_ count: Int, at rate: Double) throws -> Int {
+            guard rate == sampleRate, count >= 0 else { throw TrialSpeechIssue.capture }
+            let limit = Int(sampleRate * Double(limitMilliseconds) / 1000)
+            let accepted = min(count, limit - frames)
+            frames += accepted
+            return accepted
+        }
+    }
+
     static func hasSignal(_ samples: UnsafeBufferPointer<Float>) -> Bool {
         var count = 0
         for sample in samples where sample.isFinite && abs(sample) > 0.0005 {

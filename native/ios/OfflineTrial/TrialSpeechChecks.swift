@@ -5,6 +5,7 @@ import Foundation
 struct TrialSpeechChecks {
     static func main() async throws {
         try checkAudio()
+        try checkFrameLimit()
         try checkCleanup()
         try await checkTransitions()
         try await checkFailures()
@@ -12,6 +13,28 @@ struct TrialSpeechChecks {
         try await checkCancellation()
         precondition(TrialSpeechPolicy.isIdle)
         print("TrialSpeech checks passed")
+    }
+
+    private static func checkFrameLimit() throws {
+        for rate in [0.0, -1, .infinity, .nan] {
+            do {
+                _ = try TrialSpeechAudio.FrameLimit(sampleRate: rate)
+                preconditionFailure("Invalid input rate accepted")
+            } catch TrialSpeechIssue.capture {}
+        }
+        for (rate, expected) in [(16_000.0, 236_800), (44_100.0, 652_680), (48_000.0, 710_400)] {
+            var budget = try TrialSpeechAudio.FrameLimit(sampleRate: rate)
+            let first = try budget.accept(1, at: rate)
+            let middle = try budget.accept(expected - 8, at: rate)
+            let last = try budget.accept(2048, at: rate)
+            let late = try budget.accept(2048, at: rate)
+            precondition(first == 1 && middle == expected - 8 && last == 7 && late == 0)
+            precondition(budget.frames == expected)
+            do {
+                _ = try budget.accept(1, at: rate * 2)
+                preconditionFailure("Sample rate changed during recording")
+            } catch TrialSpeechIssue.capture {}
+        }
     }
 
     private static func checkAudio() throws {
