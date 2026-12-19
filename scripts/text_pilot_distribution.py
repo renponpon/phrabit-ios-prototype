@@ -77,6 +77,17 @@ def signing_identity(app):
         return hashlib.sha256(leaf.read_bytes()).hexdigest()
 
 
+def verify_voice_symbols(executable):
+    imports = run("xcrun", "nm", "-u", "-j", executable.resolve(strict=True), stage="voice imports")
+    result = subprocess.run(["xcrun", "swift-demangle"], input=imports, capture_output=True, timeout=60)
+    require(result.returncode == 0 and result.stdout, "voice symbol decoding")
+    symbols = result.stdout
+    require(b"AVAudioEngine" in symbols, "voice input engine")
+    require(b"Speech.SpeechAnalyzer" in symbols, "on-device analyzer")
+    require(b"Speech.SpeechTranscriber" in symbols, "on-device transcriber")
+    require(b"SFSpeechRecognizer" not in symbols and b"AVAudioRecorder" not in symbols, "voice isolation")
+
+
 def inspect(app, version, host, team=None, certificate=None):
     check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host)
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
@@ -86,7 +97,7 @@ def inspect(app, version, host, team=None, certificate=None):
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
             b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
     if version == VOICE_BUILD:
-        require(b"AVAudioEngine" in binary and b"SpeechAnalyzer" in binary, "on-device voice stream")
+        verify_voice_symbols(app / APP)
     if team is None:
         require(not (app / "_CodeSignature").exists() and not (app / "embedded.mobileprovision").exists(), "unsigned")
         return

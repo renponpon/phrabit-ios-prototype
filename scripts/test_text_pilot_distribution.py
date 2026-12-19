@@ -94,6 +94,20 @@ class TextPilotDistributionTests(unittest.TestCase):
             with self.assertRaises(PilotError):
                 pilot.check_info({**info, key: "unexpected"}, "15.1", self.host)
 
+    def test_voice_imports_require_engine_and_decoded_analyzer_and_transcriber(self):
+        imports = b"_OBJC_CLASS_$_AVAudioEngine\n_$s6Speech0A8AnalyzerCMa\n_$s6Speech0A11TranscriberCMa"
+        decoded = b"AVAudioEngine\nSpeech.SpeechAnalyzer\nSpeech.SpeechTranscriber"
+        with patch.object(pilot, "run", return_value=imports), patch.object(pilot.subprocess, "run") as demangle:
+            for symbols in [decoded, *[decoded.replace(item, b"") for item in decoded.splitlines()],
+                            decoded+b" SFSpeechRecognizer", decoded+b" AVAudioRecorder", imports]:
+                demangle.return_value = pilot.subprocess.CompletedProcess([], 0, stdout=symbols)
+                if symbols == decoded:
+                    pilot.verify_voice_symbols(Path(__file__))
+                    self.assertEqual(demangle.call_args.kwargs["input"], imports)
+                else:
+                    with self.assertRaises(PilotError):
+                        pilot.verify_voice_symbols(Path(__file__))
+
     def test_no_other_secrets_or_distribution(self):
         root = Path(__file__).resolve().parents[1]
         flow = (root / ".github/workflows/ios-text-pilot-internal.yml").read_text(encoding="utf-8")
