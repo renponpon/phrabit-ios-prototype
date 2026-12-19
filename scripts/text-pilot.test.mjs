@@ -26,8 +26,17 @@ test("daily mode needs its own page, consented final Japanese text and no extra 
     const exchange = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","dailyBeta",source);
     const submitted = [];
     const marker = {getElementById:id=>id==="phrabit-daily-zh-v1"};
+    const check = {keyHash:"a".repeat(64),purpose:"device-check"};
+    const challengeReply = await exchange({href:page},marker,async(url,options)=>{
+        assert.equal(url,new URL(challenge,page).href);
+        assert.equal(options.headers["X-Phrabit-Build"],"18.1");
+        assert.deepEqual(JSON.parse(options.body),check);
+        return response(url);
+    },page,challenge,JSON.stringify(check),{"X-Phrabit-Build":"17.1"},{},true);
+    assert.equal(challengeReply.status,200);
     const sendDaily = (patch,doc=marker,path=translate)=>exchange({href:page},doc,async(url,options)=>{
         assert.equal(options.headers.Accept,"application/json");
+        assert.equal(options.headers["X-Phrabit-Build"],undefined);
         submitted.push(JSON.parse(options.body));
         return response(url,JSON.stringify(final));
     },page,path,JSON.stringify({...payload,...patch}),headers,{},true);
@@ -52,6 +61,7 @@ test("daily bundle keeps one translation screen, private study and no enrollment
     const daily=read("DailyBeta.swift");
     assert.match(daily,/WindowGroup \{ TrialScreen\(\)/);
     assert.match(daily,/confirmPreparedDevice\(\)/);
+    assert.ok(daily.includes('as? String == "18.1"'));
     assert.doesNotMatch(daily,/URLSession|generateKey|api\.openai|UserDefaults|\.register\(/);
 });
 

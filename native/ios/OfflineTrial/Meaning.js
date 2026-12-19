@@ -734,7 +734,7 @@
     裤子: "kù", 褲子: "kù", 袜子: "wà", 襪子: "wà", 房子: "fáng", 被子: "bèi",
     车子: "chē", 車子: "chē", 儿子: "ér", 兒子: "ér", 本子: "běn", 样子: "yàng", 樣子: "yàng",
     镜子: "jìng", 鏡子: "jìng", 肚子: "dù", 鼻子: "bí", 橘子: "jú", 日子: "rì", 院子: "yuàn",
-    袖子: "xiù", 曲子: "qǔ"
+    袖子: "xiù", 曲子: "qǔ", 架子: "jià"
   };
   const neutralKin = {
     妈妈: ["mā", "ma"], 媽媽: ["mā", "ma"], 爸爸: ["bà", "ba"], 弟弟: ["dì", "di"],
@@ -748,12 +748,19 @@
     [/^地下道/u, ["dì", "xià", "dào"]], [/^地下通道/u, ["dì", "xià", "tōng", "dào"]]
   ];
 
+  const vacantPlace = /(?:第[一二三四五六七八九十]{1,3}层|座位)$/u;
+
   function pronunciation(han, before, after, matchesFromPrevious) {
     if (/[屉屜]/u.test(han) && before.endsWith("抽") && matchesFromPrevious("chōu", "tì")) return "ti";
     if (han === "不" && /[对對]$/u.test(before) && after.startsWith("起") &&
         matchesFromPrevious("duì", "bù", "qǐ")) return "bu";
+    if (han === "空" && vacantPlace.test(before.replace(/还$/u, "")) && /^着[哦呢吧吗啊]?$/u.test(after)) return "kòng";
+    if (han === "着" && before.endsWith("空") && /^[哦呢吧吗啊]?$/u.test(after)) return "zhe";
     if (/[还還]/u.test(han) && /已[经經]$/u.test(before) && /^了(?:[吗嗎吧]?|没有|沒有)$/u.test(after)) return "huán";
     if (/[还還]/u.test(han)) {
+      if (vacantPlace.test(before) && /^空着[哦呢吧吗啊]?$/u.test(after)) return "hái";
+      if (/[把将](?:借[来到]?的\p{Script=Han}{0,2})?(?:雨?伞|书|钥匙|门卡|房卡|外套)$/u.test(before) &&
+          /^[给到](?:前台|接待处)[哦吧吗啊了]?$/u.test(after)) return "huán";
       if (/(?:外套|雨[伞傘]|[书書]|[钥鑰]匙|[门門]卡|房卡|卡片)$/u.test(before) &&
           /^了[吗嗎]?$/u.test(after)) return "huán";
       if (/要$/u.test(before) && /^[给給][谁誰][呢啊]?$/u.test(after)) return "huán";
@@ -1015,16 +1022,20 @@
     return clear;
   }
 
-  function minutes(target, raw) {
-    const number = target.match(/\d+/gu);
-    const digits = raw.match(/\d+/gu);
-    if (number?.length !== 1 || digits?.length !== 1 || digits[0] !== number[0] ||
-        !/^[1-9]\d?$/u.test(number[0]) || !/\d分钟|\d分鐘/u.test(target) ||
-        /[.．,，:：+-]\d/u.test(target)) return;
-    const value = Number(number[0]);
-    const prefix = target.split(number[0])[0];
-    const latin = raw.split(number[0])[0];
+  function numberedReading(target, raw) {
+    const number = target.match(/[0-9０-９]+/gu);
+    const digits = raw.match(/[0-9０-９]+/gu);
+    if (number?.length !== 1 || digits?.length !== 1) return;
+    const numeral = number[0].normalize("NFKC");
+    if (!/^[1-9]\d?$/u.test(numeral) || digits[0].normalize("NFKC") !== numeral) return;
+    const [prefix, suffix] = target.split(number[0]);
+    const [latin, following] = raw.normalize("NFC").split(digits[0]);
+    if (prefix.endsWith("第") && suffix.startsWith("层")) {
+      if (!/(?:^|\P{Letter})dì\s*$/iu.test(latin) || !/^\s*céng(?!\p{Letter})/iu.test(following)) return;
+    } else if (number[0] !== numeral || digits[0] !== numeral || !/^分[钟鐘]/u.test(suffix) ||
+               /[.．,，:：+-]$/u.test(prefix)) return;
     if (Array.from(prefix.matchAll(/\p{Script=Han}/gu)).length !== Array.from(latin.matchAll(/\p{Letter}+/gu)).length) return;
+    const value = Number(numeral);
     const units = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
     const sounds = ["", "yī", "èr", "sān", "sì", "wǔ", "liù", "qī", "bā", "jiǔ", "shí"];
     const indices = [];
@@ -1032,9 +1043,11 @@
     if (value >= 10) indices.push(10);
     if (value % 10) indices.push(value % 10);
     const spoken = indices.map(index => sounds[index]).join(" ");
+    const reading = raw.replace(digits[0], " " + spoken + " ").replace(/\s+/gu, " ").trim();
+    if (reading.length > 4096) return;
     return {
       text: target.replace(number[0], indices.map(index => units[index]).join("")),
-      reading: raw.replace(number[0], " " + spoken + " ").replace(/\s+/gu, " ").trim()
+      reading
     };
   }
 
@@ -1042,10 +1055,10 @@
     const { reading, ...previous } = JSON.parse(base.review(source, language, target, rawReading));
     let decision = meaning(source, language, target, previous);
     if (!decision.topic) decision = anchorRisk(source, language, target);
-    const duration = language !== "en" && minutes(target, rawReading);
-    if (duration) {
-      const adjusted = JSON.parse(base.review(source, language, duration.text, duration.reading)).reading;
-      return JSON.stringify({ ...decision, reading: pinyin(source, language, duration.text, duration.reading, adjusted) });
+    const numbered = language !== "en" && numberedReading(target, rawReading);
+    if (numbered) {
+      const adjusted = JSON.parse(base.review(source, language, numbered.text, numbered.reading)).reading;
+      return JSON.stringify({ ...decision, reading: pinyin(source, language, numbered.text, numbered.reading, adjusted) });
     }
     return JSON.stringify({ ...decision, reading: pinyin(source, language, target, rawReading, reading) });
   }

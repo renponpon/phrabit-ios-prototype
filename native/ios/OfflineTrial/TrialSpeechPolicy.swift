@@ -96,6 +96,54 @@ final class TrialSpeechPolicy {
     }
 }
 
+struct TrialTranscript: Sendable {
+    let text: String
+    let alternatives: [String]
+
+    struct Builder {
+        private var primary = ""
+        private var candidates: [String] = []
+
+        mutating func append(_ segment: String, alternatives: [String]) {
+            guard !segment.isEmpty else { return }
+            candidates = candidates.map { $0 + segment }
+            for other in alternatives where candidates.count < 2 {
+                guard other.contains(where: { $0.isLetter || $0.isNumber }),
+                      other.trimmingCharacters(in: .whitespacesAndNewlines) != segment.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !candidates.contains(primary + other) else { continue }
+                candidates.append(primary + other)
+            }
+            primary += segment
+        }
+
+        func finish() throws -> TrialTranscript {
+            let text = try TrialSpeechAudio.transcript(primary)
+            var alternatives: [String] = []
+            for candidate in candidates {
+                guard let clean = try? TrialSpeechAudio.transcript(candidate),
+                      clean.utf16.count <= 500, clean != text, !alternatives.contains(clean) else { continue }
+                alternatives.append(clean)
+            }
+            return TrialTranscript(text: text, alternatives: alternatives)
+        }
+    }
+}
+
+enum TrialRecognitionHints {
+    static func suggestion(for text: String) -> String? {
+        let suspect = "高傘"
+        guard let occurrence = text.range(of: suspect),
+              !text[occurrence.upperBound...].contains(suspect),
+              !text.contains(where: { character in "「」『』“”\"".contains(character) }) else { return nil }
+
+        let borrowed = #"(?:借りた|借りていた|お借りした)[ 　]*高傘[ 　]*を[、，,]?[ 　]*"#
+        let destination = #"(?:(?:受付け?|フロント|窓口|カウンター)[ 　]*[にへ][、，,]?[ 　]*)?"#
+        let returning = #"(?:返す|返そう|返さな|返し(?:て|た|ま|に)|(?:返却|お返し)(?:する|し))"#
+        guard text.range(of: borrowed + destination + returning, options: .regularExpression) != nil else { return nil }
+        return text.replacingCharacters(in: occurrence, with: "傘")
+    }
+}
+
 enum TrialSpeechAudio {
     static let limitMilliseconds = 14_800
 

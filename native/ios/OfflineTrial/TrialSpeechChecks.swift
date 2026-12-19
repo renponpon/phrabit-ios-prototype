@@ -5,6 +5,8 @@ import Foundation
 struct TrialSpeechChecks {
     static func main() async throws {
         try checkAudio()
+        try checkRecognitionHints()
+        try checkAlternatives()
         try checkFrameLimit()
         try checkCleanup()
         try await checkTransitions()
@@ -51,6 +53,47 @@ struct TrialSpeechChecks {
                 _ = try TrialSpeechAudio.transcript(empty)
                 preconditionFailure("Empty result accepted")
             } catch TrialSpeechIssue.silent {}
+        }
+    }
+
+    private static func checkAlternatives() throws {
+        var builder = TrialTranscript.Builder()
+        builder.append("今日、", alternatives: [])
+        builder.append("駅で", alternatives: ["", "駅で", "。", "駅へ", "駅へ"])
+        builder.append("待ちます。", alternatives: ["待ってます。", "待った。"])
+        let transcript = try builder.finish()
+        precondition(transcript.text == "今日、駅で待ちます。")
+        precondition(transcript.alternatives == ["今日、駅へ待ちます。", "今日、駅で待ってます。"])
+        var empty = TrialTranscript.Builder()
+        empty.append("", alternatives: ["採用しません"])
+        precondition((try? empty.finish()) == nil)
+        var single = TrialTranscript.Builder()
+        single.append("お茶", alternatives: [String(repeating: "あ", count: 501), " お茶 "])
+        let clean = try single.finish()
+        precondition(clean.text == "お茶" && clean.alternatives.isEmpty)
+    }
+
+    private static func checkRecognitionHints() throws {
+        for (original, expected) in [
+            ("出発前に借りた高傘を受付に返してください。", "出発前に借りた傘を受付に返してください。"),
+            ("駅で借りた高傘を返したよ。ありがとう。", "駅で借りた傘を返したよ。ありがとう。"),
+            ("お借りした高傘を、フロントへ返却します。", "お借りした傘を、フロントへ返却します。"),
+            ("☔️ 借りていた 高傘 を 受付 に返そう！", "☔️ 借りていた 傘 を 受付 に返そう！")
+        ] {
+            let transcript = try TrialSpeechAudio.transcript(original)
+            precondition(transcript == original)
+            precondition(TrialRecognitionHints.suggestion(for: transcript) == expected)
+            precondition(TrialRecognitionHints.suggestion(for: expected) == nil)
+        }
+        for original in [
+            "", "高傘", "高傘さんに借りた傘を受付に返してね。", "借りた高い傘を返す。",
+            "借りた日傘を受付に返す。", "傘の高さを調整して。", "高傘を受付に返してください。",
+            "借りた高傘をなくした。受付に本を返してね。", "借りた高傘を受付に返金してもらう。",
+            "借りた高傘を返し縫いで直す。", "借りた高傘を受付に。返してほしいのは本だよ。",
+            "「借りた高傘を受付に返します。」と書いてある。",
+            "借りた高傘を返して、高傘さんに連絡して。", "借りた高傘を返す。借りた高傘を返す。"
+        ] {
+            precondition(TrialRecognitionHints.suggestion(for: original) == nil)
         }
     }
 

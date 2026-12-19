@@ -35,6 +35,7 @@ import WebKit
 @MainActor
 final class DailyConnection: DailyTransport {
     private let browser: PilotBrowser
+    private let networkAvailable: () -> Bool
     private var enabled = true
     private var warming: Task<PilotTicket, Error>?
     private var started = ContinuousClock.now
@@ -44,14 +45,15 @@ final class DailyConnection: DailyTransport {
                                ageAllowed: allowed, connected: self?.connected == true)
     }
 
-    init(browser: PilotBrowser) {
+    init(browser: PilotBrowser, networkAvailable: @escaping () -> Bool) {
         self.browser = browser
+        self.networkAvailable = networkAvailable
     }
 
     private var connected: Bool {
-        enabled && browser.ready && browser.page != nil && browser.web.url == browser.page &&
+        enabled && networkAvailable() && browser.ready && browser.page != nil && browser.web.url == browser.page &&
             !browser.web.isLoading && UIApplication.shared.applicationState == .active &&
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "17.1"
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "18.1"
     }
 
     func prepareDevice() {
@@ -125,7 +127,8 @@ struct DailyConnectionView: View {
                         Text("日本国内・18歳以上のご本人限定").font(.headline)
                         Text("日本語から中国語（簡体）へ。最長14.8秒、48文字まで。音声認識は端末内で行います。")
                         Text("接続にはVercelログインが必要です。録音中に端末認証を準備します。音声、途中の認識文、保存履歴は送りません。")
-                        Text("「OpenAIに送信して翻訳」を押すと、表示中の日本語をPhrabitの検証サーバー経由でOpenAIへ送ります。個人情報や機密情報を含めないでください。端末内で答えられる定型文は送りません。")
+                        Text("「Terraで翻訳（OpenAIに送信）」を押すと、表示中の日本語をPhrabitの検証サーバー経由でOpenAIへ送ります。個人情報や機密情報を含めないでください。端末内で答えられる定型文は送りません。")
+                        Text("接続中の標準はTerraです。オフラインでは準備済みの端末内翻訳を使います。通信が戻っても自動送信しません。")
                         Text("同意はアプリ終了まで。設定からいつでも接続を解除できます。")
                         Button("条件を満たし、同意して接続する") {
                             consent = true
@@ -136,16 +139,20 @@ struct DailyConnectionView: View {
             } else if browser.ready {
                 Text("本人用の検証先に接続しました。入力内容はまだ送っていません。")
                 Button("翻訳画面で使う") {
-                    attached = model.attachDaily(DailyConnection(browser: browser))
+                    let session = model
+                    guard session.dailyPathAvailable else { return }
+                    attached = session.attachDaily(DailyConnection(browser: browser) { [weak session] in
+                        session?.dailyPathAvailable == true
+                    })
                     if attached { model.presented = nil }
-                }.buttonStyle(.borderedProminent).disabled(!model.idle)
+                }.buttonStyle(.borderedProminent).disabled(!model.idle || model.offline)
             } else {
                 Text(browser.message).font(.footnote)
                 DailyPage(web: browser.web)
                 Button("接続し直す") { browser.open() }
             }
         }
-        .padding().navigationTitle("オンライン翻訳")
+        .padding().navigationTitle("Terraに接続")
         .toolbar { Button("戻る") { dismiss() } }
         .onDisappear { if !attached { browser.close() } }
     }

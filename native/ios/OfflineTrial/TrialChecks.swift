@@ -5,6 +5,14 @@ import SwiftUI
 @MainActor
 private final class TrialFakeVoice: TrialVoiceInput {
     var hasPermission = true
+    #if PHRABIT_DAILY_BETA
+    private(set) var captureSetupStarted: ContinuousClock.Instant?
+    var alternatives: [String] = []
+    func recognizeTranscript() async throws -> TrialTranscript {
+        let text = try await recognize()
+        return TrialTranscript(text: text, alternatives: alternatives)
+    }
+    #endif
     var active = false
     var starts = 0
     var preparations = 0
@@ -16,6 +24,9 @@ private final class TrialFakeVoice: TrialVoiceInput {
     func begin() async throws {
         guard hasPermission else { throw TrialSpeechIssue.denied }
         precondition(!active)
+        #if PHRABIT_DAILY_BETA
+        captureSetupStarted = .now
+        #endif
         starts += 1
         active = true
     }
@@ -220,11 +231,26 @@ struct TrialChecks {
     }
 
     #if PHRABIT_DAILY_BETA
+    private static func checkDailyReadings(_ rules: TrialRules) throws {
+        for (source, text, expected) in [
+            ("この棚の5段目は空いています。", "这个架子第５层空着。", "dì wǔ céng kòng zhe"),
+            ("借りた雨傘を受付まで返却してください。", "请把借的雨伞还给接待处。", "huán gěi jiē dài chù"),
+            ("この席はまだ空いていますか。", "这个座位还空着吗？", "hái kòng zhe"),
+            ("この本をフロントに返してください。", "请把书还到前台。", "huán dào qián tái")
+        ] {
+            let answer = try rules.review(source, language: "zh", translation: text)
+            let saved = try rules.phrase(answer)
+            precondition(saved.text == text && saved.reading?.contains(expected) == true)
+        }
+    }
+
     @MainActor
     private final class DailyMock: DailyTransport {
         var prepared = 0
         var closed = false
         var requests: [String] = []
+        var delayAuthorization = false
+        var authorizing = false
         var wait = false
         var reject = false
         var blocked = false
@@ -235,6 +261,11 @@ struct TrialChecks {
         func translate(_ text: String) async throws -> TrialTextResult {
             precondition(!closed)
             if blocked { throw DailyPreparationIssue.closed }
+            if delayAuthorization {
+                authorizing = true
+                defer { authorizing = false }
+                try await Task.sleep(for: .seconds(30))
+            }
             requests.append(text)
             if wait { try await Task.sleep(for: .seconds(30)) }
             if reject { throw VoiceDeliveryIssue.quality }
@@ -261,6 +292,145 @@ struct TrialChecks {
         }
     }
 
+    private static func checkDailyStart(directory: URL, settings: UserDefaults) async throws {
+        let origin = ContinuousClock.now
+        let accepted = origin.advanced(by: .milliseconds(81))
+        let checking = accepted.advanced(by: .milliseconds(3))
+        let configuring = checking.advanced(by: .milliseconds(25))
+        let recording = configuring.advanced(by: .milliseconds(42))
+        let quick = TrialStartWait(shortcut: origin, accepted: accepted, checking: checking,
+                                   configuring: configuring, recording: recording)
+        precondition(quick?.handoffMs == 81 && quick?.dispatchMs == 3 && quick?.checksMs == 25)
+        precondition(quick?.captureMs == 42 && quick?.totalMs == 151)
+        let manual = TrialStartWait(shortcut: nil, accepted: accepted, checking: checking,
+                                    configuring: configuring, recording: recording)
+        precondition(manual?.handoffMs == nil && manual?.totalMs == 70)
+        precondition(TrialStartWait(shortcut: origin, accepted: accepted, checking: checking,
+                                     configuring: origin, recording: recording) == nil)
+
+        let mic = TrialFakeVoice()
+        let model = TrialSession(directory: directory, resources: nil, translator: TrialFakeTranslator(),
+                                 speech: mic, settings: settings)
+        settings.set(true, forKey: TrialLaunch.optIn)
+        defer { settings.removeObject(forKey: TrialLaunch.optIn) }
+        TrialLaunch.enqueue()
+        model.handleShortcut()
+        precondition(model.idle && mic.starts == 0)
+        model.scene(.active)
+        precondition(model.phase == .starting && !model.readingDeck && model.shortcutWait == nil)
+        model.scene(.background)
+        model.scene(.active)
+        precondition(model.idle && model.shortcutWait == nil && !model.readingDeck)
+        TrialLaunch.enqueue()
+        model.handleShortcut()
+        model.handleShortcut()
+        try await eventually { model.phase == .recording }
+        precondition(mic.starts == 1 && model.shortcutWait?.handoffMs != nil && model.manualWait == nil)
+        precondition(model.deck == nil && !model.readingDeck)
+        model.cancel()
+        model.changeTab(.practice)
+        precondition(model.readingDeck)
+        try await eventually { model.deck != nil }
+        precondition(!mic.active && !model.readingDeck)
+    }
+
+    private static func checkDailyRoutes(resources: URL, directory: URL, settings: UserDefaults) async throws {
+        let mic = TrialFakeVoice()
+        let apple = TrialFakeTranslator()
+        let remote = DailyMock()
+        let model = TrialSession(directory: directory, resources: resources, translator: apple, speech: mic, settings: settings)
+        model.scene(.active)
+        model.changeLanguage(.zh)
+        precondition(!model.usesDaily && model.connectionTitle == "端末内")
+        precondition(model.attachDaily(remote) && model.usesDaily && model.connectionTitle == "Terra")
+        mic.transcript = "昨日借りた高傘をフロントに返します。"
+        let corrected = "昨日借りた傘をフロントに返します。"
+        let alternative = "昨日借りた日傘をフロントに返します。"
+        mic.alternatives = [corrected, alternative]
+        for accept in [false, true] {
+            model.beginVoice()
+            try await eventually { model.phase == .recording }
+            model.finishVoice()
+            try await eventually { model.idle }
+            precondition(model.input == mic.transcript && model.recognitionSuggestion == corrected)
+            precondition(model.recognitionAlternatives == [alternative])
+            model.sendDaily()
+            model.submit()
+            precondition(model.idle && remote.requests.isEmpty && apple.inputs.isEmpty)
+            model.changeLanguage(.traditional)
+            precondition(!model.usesDaily && model.recognitionSuggestion == corrected)
+            model.changeLanguage(.zh)
+            model.resolveRecognition(useSuggestion: accept)
+            precondition(model.recognitionSuggestion == nil && model.recognitionAlternatives.isEmpty)
+            precondition(model.input == (accept ? corrected : mic.transcript) && remote.requests.isEmpty)
+        }
+        mic.transcript = "水をもう少し"
+        let revised = "水をもう少しください。"
+        mic.alternatives = [revised]
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        model.chooseTranscript("候補にない文")
+        precondition(model.input == mic.transcript)
+        model.chooseTranscript(revised)
+        precondition(model.input == revised && remote.requests.isEmpty && model.recognitionAlternatives.isEmpty)
+        model.sendDaily()
+        try await eventually { model.idle }
+        precondition(remote.requests == [revised] && model.alreadySent && model.resultRoute == "Terra")
+        model.setOffline(true)
+        precondition(!model.usesDaily && model.connectionTitle == "オフライン")
+        apple.installed = false
+        model.submit()
+        try await eventually { model.idle }
+        precondition(model.needsSetup && model.answer?.text == "请再给我一点水。")
+        apple.installed = true
+        apple.output = "请多给我一点水。"
+        model.submit()
+        try await eventually { model.idle }
+        precondition(apple.inputs == [revised] && model.canRestoreTerra && model.resultRoute == "端末内")
+        model.restoreTerra()
+        precondition(model.answer?.text == "请再给我一点水。" && model.resultRoute == "Terra")
+        model.submit()
+        try await eventually { model.idle }
+        precondition(model.canRestoreTerra)
+        model.edit("海が見える部屋ですか？")
+        model.restoreTerra()
+        model.sendDaily()
+        precondition(!model.canRestoreTerra && model.answer == nil && model.idle)
+        let preparations = remote.prepared
+        mic.transcript = "駅はどこですか？"
+        mic.alternatives = []
+        apple.output = "车站在哪里？"
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.finishVoice()
+        try await eventually { model.idle }
+        precondition(model.answer?.source == mic.transcript && model.resultRoute == "端末内")
+        model.setOffline(false)
+        precondition(model.usesDaily && remote.prepared == preparations && remote.requests == [revised])
+        model.changeLanguage(.en)
+        model.sendDaily()
+        precondition(model.idle && !model.usesDaily && model.connectionTitle == "端末内")
+        model.changeLanguage(.zh)
+        model.edit(mic.transcript)
+        model.sendDaily()
+        model.setOffline(true)
+        try await eventually { model.idle }
+        precondition(remote.requests == [revised] && model.message.contains("未送信"))
+        model.setOffline(false)
+        remote.delayAuthorization = true
+        model.sendDaily()
+        try await eventually { remote.authorizing }
+        model.setOffline(true)
+        model.setOffline(false)
+        try await eventually { !remote.authorizing }
+        model.sendDaily()
+        precondition(model.idle && model.alreadySent && remote.requests == [revised])
+        precondition(model.message.contains("自動再送はしません"))
+        model.disconnectDaily()
+    }
+
     private static func checkDaily(resources: URL, directory: URL, settings: UserDefaults) async throws {
         let mic = TrialFakeVoice()
         let apple = TrialFakeTranslator()
@@ -268,18 +438,22 @@ struct TrialChecks {
         let model = TrialSession(directory: directory, resources: resources, translator: apple, speech: mic, settings: settings)
         precondition(!model.attachDaily(remote))
         model.scene(.active)
-        try await eventually { !model.readingDeck }
+        precondition(model.deck == nil && !model.readingDeck && mic.starts == 0)
         model.changeLanguage(.zh)
         model.edit("本人が書いた下書き")
         model.sendDaily()
         precondition(remote.requests.isEmpty && model.attachDaily(remote))
         model.beginVoice()
+        precondition(remote.prepared == 0 && model.manualWait == nil && !model.readingDeck)
         try await eventually { model.phase == .recording }
+        let manual = model.manualWait
+        precondition(manual != nil && manual?.handoffMs == nil && model.shortcutWait == nil)
         model.cancel()
         precondition(model.input == "本人が書いた下書き" && remote.requests.isEmpty)
         settings.set(true, forKey: TrialLaunch.optIn)
         defer { settings.removeObject(forKey: TrialLaunch.optIn) }
         model.changeTab(.library)
+        try await eventually { model.deck != nil }
         mic.transcript = "水をもう少し"
         TrialLaunch.enqueue()
         model.handleShortcut()
@@ -287,6 +461,7 @@ struct TrialChecks {
         model.finishVoice(automatic: true)
         try await eventually { model.idle }
         precondition(model.tab == .home && model.input == mic.transcript && model.automaticStop)
+        precondition(model.shortcutWait?.handoffMs != nil && model.manualWait == manual)
         precondition(remote.prepared == 2 && remote.requests.isEmpty && apple.inputs.isEmpty)
         let edited = "水をもう少しください。"
         model.edit(edited)
@@ -408,7 +583,7 @@ struct TrialChecks {
         apple.installed = false
         session.edit("お箸をもう１膳いただけますか？")
         session.submit()
-        try await eventually { session.idle }
+        try await eventually { session.idle && !session.readingDeck }
         precondition(session.answer?.confirmed == true && session.answer?.text == "可以再给我一双筷子吗？")
         precondition(session.answer?.reading == "kě yǐ zài gěi wǒ yì shuāng kuài zi ma")
         session.save()
@@ -530,7 +705,10 @@ struct TrialChecks {
         precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
         #if PHRABIT_DAILY_BETA
+        try checkDailyReadings(rules)
+        try await checkDailyStart(directory: root.appendingPathComponent("DailyStart"), settings: settings)
         try await checkDaily(resources: resources, directory: root.appendingPathComponent("Daily"), settings: settings)
+        try await checkDailyRoutes(resources: resources, directory: root.appendingPathComponent("DailyRoutes"), settings: settings)
         #else
         try await checkGateway()
         #endif
@@ -542,10 +720,15 @@ struct TrialChecks {
         }
         let model = newSession()
         model.scene(.active)
+        #if PHRABIT_DAILY_BETA
+        precondition(model.deck == nil && !model.readingDeck && voice.starts == 0)
+        #else
         try await eventually { !model.readingDeck }
         precondition(model.deck?.cards.isEmpty == true && voice.starts == 0)
+        #endif
         guard let firstExample = model.examples().first else { preconditionFailure("Missing offline examples") }
         model.selectExample(firstExample)
+        try await eventually { !model.readingDeck }
         precondition(model.answer?.text == firstExample.text && translation.inputs.isEmpty && voice.starts == 0)
         model.save()
         precondition(model.deck?.cards.first?.phrase == firstExample)
@@ -632,6 +815,10 @@ struct TrialChecks {
         precondition(model.deck?.week(at: Date()).filter({ $0 }).count == 1)
         let restored = newSession()
         restored.scene(.active)
+        #if PHRABIT_DAILY_BETA
+        restored.changeTab(.library)
+        restored.changeTab(.home)
+        #endif
         try await eventually { !restored.readingDeck }
         precondition(restored.deck == model.deck && restored.target == .en && restored.input.isEmpty)
         restored.edit("次の次で降ります。")
@@ -673,8 +860,16 @@ struct TrialChecks {
         try Data("[]".utf8).write(to: file)
         let stopped = newSession()
         stopped.scene(.active)
+        #if PHRABIT_DAILY_BETA
+        stopped.changeTab(.practice)
+        stopped.changeTab(.home)
+        stopped.cancel(TrialSpeechIssue.denied.rawValue)
         try await eventually { !stopped.readingDeck }
-        precondition(stopped.deck == nil)
+        precondition(stopped.deck == nil && stopped.message == TrialSpeechIssue.denied.rawValue)
+        stopped.changeTab(.library)
+        #endif
+        try await eventually { !stopped.readingDeck }
+        precondition(stopped.deck == nil && stopped.message == TrialIssue.persistence.rawValue)
         restored.remove(first.id)
         let bytes = try Data(contentsOf: file)
         precondition(bytes == Data("[]".utf8))

@@ -7,18 +7,24 @@ import UIKit
 
 struct TrialSpeechAnalysis {
     let analyzer: SpeechAnalyzer
-    let collector: Task<String, Error>
+    let collector: Task<TrialTranscript, Error>
 
     init(_ transcriber: SpeechTranscriber) {
         analyzer = SpeechAnalyzer(modules: [transcriber])
         collector = Task {
-            var text = ""
+            var transcript = TrialTranscript.Builder()
             for try await result in transcriber.results where result.isFinal {
                 try Task.checkCancellation()
-                text += String(result.text.characters)
+                let text = String(result.text.characters)
+                #if PHRABIT_DAILY_BETA
+                let alternatives = result.alternatives.dropFirst().prefix(3).map { String($0.characters) }
+                transcript.append(text, alternatives: alternatives)
+                #else
+                transcript.append(text, alternatives: [])
+                #endif
             }
             try Task.checkCancellation()
-            return try TrialSpeechAudio.transcript(text)
+            return try transcript.finish()
         }
     }
 
@@ -36,7 +42,7 @@ struct TrialSpeechAnalysis {
         try check()
         try await analyzer.finalizeAndFinish(through: end)
         try check()
-        let text = try await collector.value
+        let text = try await collector.value.text
         try check()
         return text
     }
@@ -48,7 +54,11 @@ struct TrialSpeechAnalysis {
               locale.language.languageCode?.identifier == "ja", locale.region?.identifier == "JP" else {
             throw TrialSpeechIssue.unavailable
         }
+        #if PHRABIT_DAILY_BETA
+        return SpeechTranscriber(locale: locale, preset: .transcriptionWithAlternatives)
+        #else
         return SpeechTranscriber(locale: locale, preset: .transcription)
+        #endif
     }
 
     @MainActor
@@ -83,6 +93,9 @@ final class TrialSpeech {
         self?.cancelAnalysis = nil
         #endif
         self?.capture.discard()
+        #if PHRABIT_DAILY_BETA
+        self?.captureSetupStarted = nil
+        #endif
     }
 
     init() {
@@ -96,6 +109,10 @@ final class TrialSpeech {
     var hasPermission: Bool {
         AVAudioApplication.shared.recordPermission == .granted
     }
+
+    #if PHRABIT_DAILY_BETA
+    private(set) var captureSetupStarted: ContinuousClock.Instant?
+    #endif
 
     func isPrepared() async -> Bool {
         guard !Task.isCancelled, let transcriber = try? await TrialSpeechAnalysis.module() else { return false }
@@ -147,6 +164,9 @@ final class TrialSpeech {
             #endif
             guard hasPermission else { throw TrialSpeechIssue.denied }
             guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
+            #if PHRABIT_DAILY_BETA
+            captureSetupStarted = .now
+            #endif
             #if PHRABIT_SPEECH_STREAM
             let input = TrialSpeechStream.makeInput()
             let rate = try capture.startStream(input.continuation)
@@ -165,6 +185,12 @@ final class TrialSpeech {
 
     #if PHRABIT_SPEECH_STREAM
     var recordingDeadline: ContinuousClock.Instant? { capture.streamDeadline }
+
+    #if PHRABIT_DAILY_BETA
+    func recognizeTranscript() async throws -> TrialTranscript {
+        try await finishStream().result.transcript
+    }
+    #endif
 
     func finishStream() async throws -> (result: TrialSpeechStream.Output, automatic: Bool) {
         try await policy.run(.recognize) { ticket in
@@ -375,7 +401,8 @@ final class TrialSpeechStream {
     typealias Channel = (stream: Input, continuation: Input.Continuation)
 
     struct Output: Sendable {
-        let text: String
+        let transcript: TrialTranscript
+        var text: String { transcript.text }
         let frames: Int
         let firstInput: ContinuousClock.Instant
         let lastVoice: ContinuousClock.Instant?
@@ -472,9 +499,9 @@ final class TrialSpeechStream {
                     feed.finish()
                     guard let firstInput else { throw TrialSpeechIssue.silent }
                     try await analysis.analyzer.finalizeAndFinishThroughEndOfInput()
-                    let text = try await analysis.collector.value
+                    let transcript = try await analysis.collector.value
                     try Task.checkCancellation()
-                    return Output(text: text, frames: frames, firstInput: firstInput, lastVoice: lastVoice)
+                    return Output(transcript: transcript, frames: frames, firstInput: firstInput, lastVoice: lastVoice)
                 } catch {
                     if !Task.isCancelled { analysis.cancel() }
                     throw error

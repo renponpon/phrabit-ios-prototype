@@ -24,7 +24,7 @@ concurrency:
   group: ios-accounts-only
   cancel-in-progress: false
 env:
-  VOICE_PILOT: "17.1"
+  VOICE_PILOT: "18.1"
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   REVIEWED_SHA: ${{ inputs.expected_commit }}
   OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
@@ -41,7 +41,7 @@ jobs:
       - name: Verify voice pilot, mock translation, reauthentication and distribution boundaries
         run: |
           set -euo pipefail
-          node --test scripts/text-pilot.test.mjs scripts/offline-owner.test.mjs
+          node --test scripts/text-pilot.test.mjs scripts/offline-owner.test.mjs scripts/offline-beta.test.mjs scripts/daily-startup.test.mjs scripts/offline-pinyin.test.mjs
           python3 -B -m unittest discover -s scripts -p 'test_text_pilot_profile.py'
           python3 -B -m unittest discover -s scripts -p 'test_*distribution.py'
           guest=native/ios/PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest

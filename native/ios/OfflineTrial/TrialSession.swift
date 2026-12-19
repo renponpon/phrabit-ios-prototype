@@ -60,14 +60,22 @@ import SwiftUI
 import Translation
 #if os(iOS)
 import AVFoundation
+#if PHRABIT_DAILY_BETA
+import Network
+#endif
 #endif
 
 @MainActor
 protocol TrialVoiceInput {
     var hasPermission: Bool { get }
+    #if PHRABIT_DAILY_BETA
+    var captureSetupStarted: ContinuousClock.Instant? { get }
+    func recognizeTranscript() async throws -> TrialTranscript
+    #else
+    func recognize() async throws -> String
+    #endif
     func prepare() async throws
     func begin() async throws
-    func recognize() async throws -> String
     func discard()
 }
 
@@ -365,6 +373,34 @@ enum TrialTab: String, CaseIterable {
     }
 }
 
+private func elapsed(_ start: ContinuousClock.Instant, _ end: ContinuousClock.Instant) -> Int {
+    let interval = start.duration(to: end).components
+    return Int(interval.seconds) * 1000 + Int(interval.attoseconds / 1_000_000_000_000_000)
+}
+
+#if PHRABIT_DAILY_BETA
+struct TrialStartWait: Equatable {
+    let handoffMs: Int?
+    let dispatchMs: Int
+    let checksMs: Int
+    let captureMs: Int
+    let totalMs: Int
+
+    init?(shortcut: ContinuousClock.Instant?, accepted: ContinuousClock.Instant, checking: ContinuousClock.Instant,
+          configuring: ContinuousClock.Instant, recording: ContinuousClock.Instant) {
+        let origin = shortcut ?? accepted
+        guard origin <= accepted, accepted <= checking, checking <= configuring, configuring <= recording else { return nil }
+        let beforeChecks = elapsed(origin, checking)
+        let beforeCapture = elapsed(origin, configuring)
+        handoffMs = shortcut.map { elapsed($0, accepted) }
+        dispatchMs = beforeChecks - (handoffMs ?? 0)
+        checksMs = beforeCapture - beforeChecks
+        totalMs = elapsed(origin, recording)
+        captureMs = totalMs - beforeCapture
+    }
+}
+#endif
+
 @MainActor
 final class TrialSession: ObservableObject {
     enum Phase: String {
@@ -415,6 +451,10 @@ final class TrialSession: ObservableObject {
     private var pendingLanguages: [LabTarget] = []
     private var includeSpeech = false
     private var startupMs: Int?
+    #if PHRABIT_DAILY_BETA
+    private(set) var manualWait: TrialStartWait?
+    private(set) var shortcutWait: TrialStartWait?
+    #endif
     private var work: Task<Void, Never>?
     private var warming: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
@@ -466,25 +506,75 @@ final class TrialSession: ObservableObject {
         self.settings = settings
         self.resources = resources
         if !checkOnly { target = settings.string(forKey: "OfflineTrial.target").flatMap(LabTarget.init(rawValue:)) ?? .zh }
+        #if os(iOS) && PHRABIT_DAILY_BETA
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let offline = path.status != .satisfied
+            Task { @MainActor in self?.setOffline(offline) }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "Phrabit.DailyPath"))
+        #endif
     }
 
     var idle: Bool { phase == .idle }
 
     #if PHRABIT_DAILY_BETA
+    #if os(iOS)
+    private let pathMonitor = NWPathMonitor()
+    var dailyPathAvailable: Bool { !offline && pathMonitor.currentPath.status == .satisfied }
+    deinit { pathMonitor.cancel() }
+    #endif
     @Published private var daily: (any DailyTransport)?
     @Published private var lastSent: String?
+    @Published private(set) var offline = false
+    @Published private(set) var recognitionSuggestion: String?
+    @Published private(set) var recognitionAlternatives: [String] = []
+    @Published private var previousTerra: TrialAnswer?
     var connectedDaily: Bool { daily != nil }
-    var usesDaily: Bool { connectedDaily && target == .zh }
+    var usesDaily: Bool { connectedDaily && target == .zh && !offline }
+    var canRestoreTerra: Bool { previousTerra != nil && previousTerra?.source == dailySource && target == .zh }
+    var alreadySent: Bool { lastSent == dailySource }
     var dailySource: String {
         input.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
     }
     var dailyRestriction: String? {
+        if recognitionSuggestion != nil { return "聞き取った日本語を確認してください。" }
         if dailySource.isEmpty { return "話すか、日本語を入力してください。" }
-        if lastSent == dailySource { return "送信操作済みです。同じ文は再送しません。" }
+        if alreadySent { return "この文は再送しません。" }
         if !DailyInput.accepts(dailySource) {
-            return "日本語48文字以内で、英字・特殊記号や個人情報を除いてください。端末内翻訳も使えます。"
+            return "送信は日本語48文字以内です。英字・特殊記号や個人情報を除いてください。"
         }
         return nil
+    }
+
+    func setOffline(_ value: Bool) {
+        guard offline != value else { return }
+        offline = value
+        guard value else { return }
+        if onlineInFlight {
+            cancel("通信が切れたため中止しました。")
+        } else {
+            daily?.invalidate()
+        }
+    }
+
+    func resolveRecognition(useSuggestion: Bool) {
+        guard active, idle, tab == .home, presented == nil, let recognitionSuggestion else { return }
+        if useSuggestion { input = recognitionSuggestion }
+        self.recognitionSuggestion = nil
+        recognitionAlternatives = []
+        message = ""
+    }
+
+    func chooseTranscript(_ alternative: String) {
+        guard active, idle, tab == .home, presented == nil, recognitionAlternatives.contains(alternative) else { return }
+        edit(alternative)
+    }
+
+    func restoreTerra() {
+        guard active, idle, tab == .home, presented == nil, canRestoreTerra, let previousTerra else { return }
+        clearResult()
+        answer = previousTerra
+        resultRoute = "Terra"
     }
 
     func attachDaily(_ service: any DailyTransport) -> Bool {
@@ -497,6 +587,7 @@ final class TrialSession: ObservableObject {
         if onlineInFlight { cancel("接続を解除しました。") }
         daily?.close()
         daily = nil
+        previousTerra = nil
     }
 
     func sendDaily() {
@@ -507,6 +598,11 @@ final class TrialSession: ObservableObject {
         clearResult()
         onlineInFlight = true
         launch(.translating) { [self] ticket in
+            guard usesDaily, self.daily === daily else {
+                daily.invalidate()
+                complete("未送信です。端末内翻訳を使えます。")
+                return
+            }
             guard let rules else { throw TrialIssue.rules }
             if let local = try rules.localAnswer(source, language: "zh") {
                 daily.invalidate()
@@ -519,7 +615,7 @@ final class TrialSession: ObservableObject {
             do {
                 let reply = try await daily.translate(source)
                 try check(ticket)
-                guard active, self.daily === daily, usesDaily, input == source else { throw CancellationError() }
+                guard active, self.daily === daily, target == .zh, input == source else { throw CancellationError() }
                 answer = try rules.review(source, language: "zh", translation: reply.text, suppliedReading: reply.reading)
                 resultRoute = "Terra"
                 complete("")
@@ -540,7 +636,8 @@ final class TrialSession: ObservableObject {
 
     var connectionTitle: String {
         #if PHRABIT_DAILY_BETA
-        if connectedDaily { return "確認後に送信" }
+        if offline { return "オフライン" }
+        if usesDaily { return "Terra" }
         #endif
         return onlineEnabled ? "手入力オンライン" : "端末内"
     }
@@ -594,6 +691,9 @@ final class TrialSession: ObservableObject {
     }
 
     private func restoreDeck() {
+        #if PHRABIT_DAILY_BETA
+        guard !checkOnly, active, idle, tab != .home || answer != nil else { return }
+        #endif
         guard deck == nil, !readingDeck else { return }
         readingDeck = true
         let folder = directory
@@ -602,19 +702,20 @@ final class TrialSession: ObservableObject {
             guard let self else { return }
             self.deck = restored
             self.readingDeck = false
-            if restored == nil && self.idle { self.message = TrialIssue.persistence.rawValue }
+            if restored == nil && self.idle && self.message.isEmpty { self.message = TrialIssue.persistence.rawValue }
         }
     }
 
     func handleShortcut() {
         guard !checkOnly, active, let request = TrialLaunch.take(), idle, presented == nil else { return }
-        tab = .home
+        let accepted = ContinuousClock.now
+        if tab != .home { tab = .home }
         guard settings.bool(forKey: TrialLaunch.optIn), speech.hasPermission else {
             message = TrialIssue.locked.rawValue
             needsSetup = true
             return
         }
-        beginVoice(request: request)
+        beginVoice(shortcut: request, accepted: accepted)
     }
 
     func changeTab(_ next: TrialTab) {
@@ -627,6 +728,9 @@ final class TrialSession: ObservableObject {
         tab = next
         message = ""
         needsSetup = false
+        #if PHRABIT_DAILY_BETA
+        restoreDeck()
+        #endif
     }
 
     func changeLanguage(_ next: LabTarget) {
@@ -638,7 +742,7 @@ final class TrialSession: ObservableObject {
         translator.reset()
         target = next
         if !checkOnly { settings.set(next.rawValue, forKey: "OfflineTrial.target") }
-        clearResult()
+        clearResult(keepRecognition: true)
     }
 
     func edit(_ source: String) {
@@ -651,7 +755,14 @@ final class TrialSession: ObservableObject {
         clearResult()
     }
 
-    private func clearResult() {
+    private func clearResult(keepRecognition: Bool = false) {
+        #if PHRABIT_DAILY_BETA
+        if !keepRecognition {
+            recognitionSuggestion = nil
+            recognitionAlternatives = []
+        }
+        previousTerra = nil
+        #endif
         resultRoute = nil
         stopPlayback()
         example = nil
@@ -678,6 +789,9 @@ final class TrialSession: ObservableObject {
         let decision = LabDecision(topic: nil, prompt: nil, options: [], reading: reading)
         answer = TrialAnswer(source: phrase.source, language: phrase.language, original: phrase.text, decision: decision)
         presented = nil
+        #if PHRABIT_DAILY_BETA
+        restoreDeck()
+        #endif
     }
 
     func recoverText() {
@@ -722,12 +836,16 @@ final class TrialSession: ObservableObject {
         message = status
         needsSetup = [TrialIssue.missing.rawValue, TrialSpeechIssue.missing.rawValue,
                       TrialIssue.unavailable.rawValue, TrialIssue.locked.rawValue].contains(status)
+        #if PHRABIT_DAILY_BETA
+        restoreDeck()
+        #endif
     }
 
     func cancel(_ status: String = "キャンセルしました。") {
         #if PHRABIT_DAILY_BETA
         daily?.invalidate()
-        let status = onlineInFlight ? status + " 送信済みの可能性があります。自動再送はしません。" : status
+        let status = !onlineInFlight ? status : status + (alreadySent ?
+            " 送信済みの可能性があります。自動再送はしません。" : " 日本語は未送信です。")
         #endif
         work?.cancel()
         speech.discard()
@@ -828,11 +946,6 @@ final class TrialSession: ObservableObject {
         }
     }
 
-    private func elapsed(_ start: ContinuousClock.Instant, _ end: ContinuousClock.Instant) -> Int {
-        let interval = start.duration(to: end).components
-        return Int(interval.seconds) * 1000 + Int(interval.attoseconds / 1_000_000_000_000_000)
-    }
-
     func clearMeasurement(_ reason: String = "") {
         guard checkOnly else { return }
         measurement = nil
@@ -851,16 +964,29 @@ final class TrialSession: ObservableObject {
         beginVoice()
     }
 
-    func beginVoice(request: ContinuousClock.Instant = ContinuousClock.now) {
+    func beginVoice() {
+        beginVoice(shortcut: nil, accepted: .now)
+    }
+
+    private func beginVoice(shortcut: ContinuousClock.Instant?, accepted: ContinuousClock.Instant) {
         guard active, idle, tab == .home, presented == nil, !checkOnly || measurement != nil else { return }
         launch(.starting) { [self] ticket in
+            #if PHRABIT_DAILY_BETA
+            let checking = ContinuousClock.now
+            #endif
             try await speech.begin()
             try check(ticket)
             guard active else { throw CancellationError() }
-            startupMs = elapsed(request, ContinuousClock.now)
+            let recording = ContinuousClock.now
+            startupMs = elapsed(shortcut ?? accepted, recording)
             recordingStart = Date()
             phase = .recording
             #if PHRABIT_DAILY_BETA
+            if !checkOnly, let configuring = speech.captureSetupStarted,
+               let wait = TrialStartWait(shortcut: shortcut, accepted: accepted, checking: checking,
+                                         configuring: configuring, recording: recording) {
+                if shortcut == nil { manualWait = wait } else { shortcutWait = wait }
+            }
             if usesDaily {
                 daily?.invalidate()
                 daily?.prepareDevice()
@@ -881,17 +1007,25 @@ final class TrialSession: ObservableObject {
         recordingStart = nil
         let start = ContinuousClock.now
         launch(.recognizing) { [self] ticket in
+            #if PHRABIT_DAILY_BETA
+            let transcript = try await speech.recognizeTranscript()
+            let text = transcript.text
+            #else
             let text = try await speech.recognize()
+            #endif
             try check(ticket)
             let clean = try normalized(text)
             #if PHRABIT_DAILY_BETA
-            if usesDaily {
+            let suggestion = checkOnly ? nil : TrialRecognitionHints.suggestion(for: clean)
+            if usesDaily || suggestion != nil {
                 if resultRoute == "Terra" { lastSent = nil }
                 clearResult()
                 input = clean
+                recognitionSuggestion = suggestion
+                recognitionAlternatives = transcript.alternatives.filter { $0 != suggestion }
                 localInputOnly = true
                 automaticStop = automatic
-                complete((automatic ? "14.8秒で自動停止しました。" : "") + "未送信です。日本語を確認して翻訳方法を選んでください。")
+                complete(automatic ? "14.8秒で自動停止しました。未送信です。" : "")
                 return
             }
             #endif
@@ -901,6 +1035,9 @@ final class TrialSession: ObservableObject {
             }
             do {
                 try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
+                #if PHRABIT_DAILY_BETA
+                if !checkOnly { recognitionAlternatives = transcript.alternatives }
+                #endif
             } catch {
                 if current == ticket, !checkOnly, active, input != clean, !(error is CancellationError) {
                     retryText = clean
@@ -913,12 +1050,17 @@ final class TrialSession: ObservableObject {
     func submit() {
         guard !checkOnly, active, idle, tab == .home else { return }
         #if PHRABIT_DAILY_BETA
+        guard recognitionSuggestion == nil, presented == nil else { return }
         daily?.invalidate()
         #endif
         launch(.translating) { [self] ticket in
             let text = try normalized(input)
             input = text
+            #if PHRABIT_DAILY_BETA
+            if resultRoute != "Terra" && !canRestoreTerra { clearResult() }
+            #else
             clearResult()
+            #endif
             try await translate(text, ticket: ticket, stopped: nil)
         }
     }
@@ -1001,9 +1143,19 @@ final class TrialSession: ObservableObject {
         automaticStop = automatic
         example = nil
         if stopped != nil { localInputOnly = true }
+        #if PHRABIT_DAILY_BETA
+        if stopped != nil {
+            recognitionSuggestion = nil
+            previousTerra = nil
+        } else if connectedDaily, resultRoute == "Terra", answer?.source == source, route == "端末内" {
+            previousTerra = answer
+        }
+        resultRoute = checkOnly ? nil : route
+        #else
+        resultRoute = offersOnline ? route : nil
+        #endif
         input = source
         answer = reviewed
-        resultRoute = offersOnline ? route : nil
         complete("")
     }
 

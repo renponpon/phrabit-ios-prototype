@@ -136,12 +136,13 @@ private struct TrialSetup: View {
         NavigationStack {
             List {
                 #if PHRABIT_DAILY_BETA
-                Section("中国語・簡体のみ（任意）") {
+                Section("Terra ・ 中国語（簡体）") {
                     if model.connectedDaily {
-                        Button("オンライン接続を解除", role: .destructive) { model.disconnectDaily() }
-                        Text("音声は端末内で文字にします。送信ボタンを押すまで日本語は送りません。").font(.footnote)
+                        Button("Terraを切断して端末内だけで使う", role: .destructive) { model.disconnectDaily() }
+                        Text("「Terraで翻訳（OpenAIに送信）」を押すまで日本語は送りません。音声認識は端末内で行います。").font(.footnote)
                     } else {
-                        NavigationLink("オンライン翻訳を設定") { DailyConnectionView(model: model) }
+                        NavigationLink("Terraに接続する") { DailyConnectionView(model: model) }.disabled(model.offline)
+                        Text("接続後はTerraが標準です。オフラインでも使えるよう、下の言語データも準備してください。").font(.footnote)
                     }
                 }.disabled(!model.idle)
                 #endif
@@ -178,9 +179,25 @@ private struct TrialSetup: View {
                     Toggle("ショートカットで録音を開始", isOn: $quickCapture)
                     Text("① 翻訳画面で「音声」を押してマイクを許可し、キャンセルします。\n② ロック画面を長押しして「カスタマイズ」から「ショートカット」を追加します。\n③ 「端末で話して翻訳」を選びます。上の設定がオンなら認証後に録音が始まります。通常起動では録音しません。").font(.footnote)
                 }
+                #if PHRABIT_DAILY_BETA
+                if model.shortcutWait != nil || model.manualWait != nil {
+                    Section {
+                        if let wait = model.shortcutWait { startWait("ショートカット（認証後）", wait) }
+                        if let wait = model.manualWait { startWait("アプリ内の音声ボタン", wait) }
+                    } header: {
+                        Text("録音開始まで・各経路の直近の成功分")
+                    } footer: {
+                        Text("ショートカットは認証後の要求受付から、アプリ内は音声ボタンを押してから、録音中の状態になるまでを計測します。ロック画面で押してから認証・受け取りまでの時間は含みません。初回のマイク許可待ちは権限確認に含まれます。数値は端末内のメモリだけに保持します。")
+                    }
+                }
+                #endif
                 Section("Phrabit β") {
                     Text("中国語の読みは普通話です。訳と読みは候補なので、大切な内容は相手にも確認してください。")
+                    #if PHRABIT_DAILY_BETA
+                    Text("オフライン、Terra未接続、英語・中国語（繁体）は端末内で翻訳します。例文は用意済みの教材です。")
+                    #else
                     Text("通常は端末内で翻訳します。例文はあらかじめ用意した教材です。")
+                    #endif
                     Text("追加したカードと練習記録はこの端末だけに保存されます。普段のPhrabitとの同期やバックアップはありません。")
                 }.font(.footnote)
             }
@@ -190,6 +207,18 @@ private struct TrialSetup: View {
             .onDisappear { if !model.idle { model.cancel() } }
         }
     }
+
+    #if PHRABIT_DAILY_BETA
+    private func startWait(_ title: String, _ wait: TrialStartWait) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(title)　\(wait.totalMs) ms").font(.subheadline.bold())
+            if let handoff = wait.handoffMs { Text("前面での処理開始まで \(handoff) ms") }
+            Text("音声準備の呼び出しまで \(wait.dispatchMs) ms")
+            Text("認識データ・権限確認 \(wait.checksMs) ms")
+            Text("マイク起動 \(wait.captureMs) ms")
+        }.font(.footnote.monospacedDigit())
+    }
+    #endif
 }
 
 @MainActor
@@ -232,14 +261,10 @@ private struct TrialHome: View {
                 VStack(spacing: 16) {
                     editor.id("editor")
                     #if PHRABIT_DAILY_BETA
-                    if model.usesDaily && model.idle && !model.input.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(model.dailyRestriction ?? "入力欄の日本語だけを送ります。個人情報がないか確認してください。")
-                                .font(.footnote).foregroundStyle(Color.mist)
-                            Button("OpenAIに送信して翻訳") {
-                                editing = false
-                                model.sendDaily()
-                            }.buttonStyle(TrialButton()).disabled(model.dailyRestriction != nil)
+                    if model.idle, model.target == .zh, !model.connectedDaily, !model.offline, model.answer == nil {
+                        Button { editing = false; model.presented = .setup } label: {
+                            Label("Terraを設定する", systemImage: "cloud")
+                                .font(.subheadline.bold()).frame(minHeight: 44)
                         }
                     }
                     #endif
@@ -267,6 +292,11 @@ private struct TrialHome: View {
             .onChange(of: model.answer?.source) { _, source in
                 if source != nil && model.idle { proxy.scrollTo("result", anchor: .top) }
             }
+            #if PHRABIT_DAILY_BETA
+            .onChange(of: model.recognitionSuggestion) { _, suggestion in
+                if suggestion != nil { proxy.scrollTo("review", anchor: .center) }
+            }
+            #endif
         }
     }
 
@@ -304,12 +334,14 @@ private struct TrialHome: View {
                     Text("この文は端末内で翻訳します。新しく入力するときは「消去」を押してください。").font(.footnote)
                 }
             }.padding(20)
+            #if PHRABIT_DAILY_BETA
+            if model.idle { review.id("review") }
+            #endif
             HStack(spacing: 0) {
                 if model.idle {
                     action("例文", "text.bubble") { editing = false; model.presented = .examples }
                     #if PHRABIT_DAILY_BETA
-                    action(model.usesDaily ? "端末内翻訳" : "翻訳", "paperplane") { editing = false; model.submit() }
-                        .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    deviceAction
                     #else
                     action(model.manualOnline ? "送信して翻訳" : "翻訳", "paperplane") { editing = false; model.submit() }
                         .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -328,8 +360,67 @@ private struct TrialHome: View {
                     }
                 }
             }.background(Color.ink.opacity(0.28))
+            #if PHRABIT_DAILY_BETA
+            if model.idle, model.connectedDaily, model.target == .zh, !model.alreadySent,
+               !model.dailySource.isEmpty, model.recognitionSuggestion == nil, model.resultRoute != "端末内・未送信" {
+                terraAction
+            }
+            #endif
         }.background(Color.panel.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 28))
     }
+
+    #if PHRABIT_DAILY_BETA
+    private var terraAction: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(model.offline ? "オフラインです。端末内翻訳を使えます。" :
+                    (model.dailyRestriction ?? "表示中の日本語だけをOpenAIに送ります。個人情報は含めないでください。"))
+                .font(.footnote).foregroundStyle(Color.mist)
+            Button {
+                editing = false
+                model.sendDaily()
+            } label: {
+                Label("Terraで翻訳（OpenAIに送信）", systemImage: "paperplane.fill")
+            }.buttonStyle(TrialButton(primary: true)).disabled(!model.usesDaily || model.dailyRestriction != nil)
+        }.padding(16)
+    }
+
+    @ViewBuilder private var deviceAction: some View {
+        if model.canRestoreTerra {
+            action("Terraに戻る", "arrow.uturn.backward") { editing = false; model.restoreTerra() }
+                .accessibilityHint("再送せず前の訳を表示します")
+        } else {
+            action(model.resultRoute == "Terra" ? "端末内で比較" : "端末内翻訳", "iphone") {
+                editing = false
+                model.submit()
+            }.disabled(model.dailySource.isEmpty || model.recognitionSuggestion != nil)
+        }
+    }
+
+    @ViewBuilder private var review: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let suggestion = model.recognitionSuggestion {
+                Text("こう言いましたか？").font(.subheadline.bold())
+                Text(suggestion).font(.body)
+                HStack {
+                    Button("原文のまま") { model.resolveRecognition(useSuggestion: false) }
+                        .buttonStyle(TrialButton())
+                    Button("候補を使う") { model.resolveRecognition(useSuggestion: true) }
+                        .buttonStyle(TrialButton(primary: true))
+                }
+                Text("選んだだけでは送信しません。").font(.footnote).foregroundStyle(Color.mist)
+            }
+            if !model.recognitionAlternatives.isEmpty {
+                Menu {
+                    ForEach(model.recognitionAlternatives, id: \.self) { candidate in
+                        Button(candidate) { editing = false; model.chooseTranscript(candidate) }
+                    }
+                } label: {
+                    Label("ほかの聞き取り候補", systemImage: "waveform").font(.subheadline).frame(minHeight: 44)
+                }.tint(Color.mist)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+    }
+    #endif
 
     private func action(_ title: String, _ icon: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
@@ -352,7 +443,11 @@ struct TrialResult: View {
             if model.automaticStop { Text("14.8秒で自動停止しました。").font(.footnote) }
             HStack {
                 Text(model.target.title + (model.example == nil ? "" : "・例文")).font(.footnote.bold()).foregroundStyle(Color.mist)
-                if let route = model.resultRoute { Text(route).font(.caption).foregroundStyle(Color.mist) }
+                if let route = model.resultRoute {
+                    Text(route).font(.caption.bold()).padding(.horizontal, 9).padding(.vertical, 5)
+                        .foregroundStyle(route == "Terra" ? Color.ink : Color.mist)
+                        .background(route == "Terra" ? Color.iris : Color.ink, in: Capsule())
+                }
                 Spacer()
                 if !model.checkOnly, answer.confirmed {
                     Button { model.play(answer.text) } label: {
