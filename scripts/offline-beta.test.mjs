@@ -9,6 +9,32 @@ const lessons = moduleFrom("OfflineTrial/StudyNotes");
 const review = (source, text, raw = "", language = "zh") => JSON.parse(rules.review(source, language, text, raw));
 const resolve = (source, language = "zh") => JSON.parse(rules.resolve(source, language));
 
+test("time corrections preserve which hour was rejected, not just the two numbers", () => {
+  const source = "集合は午後３時じゃなくて４時です。";
+  for (const target of ["不是下午三点集合，是四点。", "下午四点集合，不是三点。", "不是3点而是4点。"]) {
+    assert.equal(review(source, target).topic, null, target);
+  }
+  for (const target of ["不是下午四点集合，是三点。", "下午三点集合，不是四点。", "不是４点而是３点。"]) {
+    assert.equal(review(source, target).topic, "unsafe", target);
+  }
+  for (const target of ["下午三点和四点集合。", "下午三点集合。", "不是三点，是五点。"]) {
+    assert.equal(review(source, target).topic, "time", target);
+  }
+  assert.equal(review("二時ではなく十時です。", "是兩點，不是十點。", "", "traditional").topic, "unsafe");
+  assert.equal(review("２時ではなくて１２時です。", "不是两点，是十二点。").topic, null);
+  assert.equal(review("３時から４時までです。", "从三点到四点。").topic, null);
+  assert.equal(review("休憩は３時間ではなく４時間です。", "休息时间是四个小时。").topic, null);
+  assert.equal(review(source, "Four, not three.", "", "en").topic, null);
+});
+
+test("declining now and asking for another invitation retains explicit review", () => {
+  for (const target of ["今天我参加不了，下次再叫我吧。", "今天可以参加。"]) {
+    const decision = review("今日は参加できません。また今度誘ってください。", target);
+    assert.equal(decision.topic, "invitation");
+    assert.match(decision.prompt, /今回は参加できない.*次はまた誘って/u);
+  }
+});
+
 test("clear requests never show a misleading translation or need confirmation", () => {
   for (const [source, chinese, traditional, english, reading] of [
     ["お箸をもう１膳いただけますか？", "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？",

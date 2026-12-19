@@ -101,19 +101,22 @@ struct TrialTranscript: Sendable {
     let alternatives: [String]
 
     struct Builder {
+        private static let candidateLimit = 12
         private var primary = ""
         private var candidates: [String] = []
 
         mutating func append(_ segment: String, alternatives: [String]) {
             guard !segment.isEmpty else { return }
             candidates = candidates.map { $0 + segment }
-            for other in alternatives where candidates.count < 2 {
-                guard other.contains(where: { $0.isLetter || $0.isNumber }),
-                      other.trimmingCharacters(in: .whitespacesAndNewlines) != segment.trimmingCharacters(in: .whitespacesAndNewlines),
+            defer { primary += segment }
+            guard !alternatives.isEmpty, candidates.count < Self.candidateLimit else { return }
+            let original = TrialRecognitionHints.key(segment)
+            for other in alternatives where candidates.count < Self.candidateLimit {
+                guard TrialRecognitionHints.valid(other),
+                      TrialRecognitionHints.key(other) != original,
                       !candidates.contains(primary + other) else { continue }
                 candidates.append(primary + other)
             }
-            primary += segment
         }
 
         func finish() throws -> TrialTranscript {
@@ -127,20 +130,63 @@ struct TrialTranscript: Sendable {
             return TrialTranscript(text: text, alternatives: alternatives)
         }
     }
+
+    func choices(excluding suggestion: String? = nil) -> [String] {
+        guard !alternatives.isEmpty else { return [] }
+        let original = TrialRecognitionHints.key(text)
+        var seen: Set<String> = [original]
+        if let suggestion { seen.insert(TrialRecognitionHints.key(suggestion)) }
+        var choices: [String] = []
+        for candidate in alternatives {
+            guard TrialRecognitionHints.valid(candidate) else { continue }
+            let key = TrialRecognitionHints.key(candidate)
+            guard seen.insert(key).inserted,
+                  !TrialRecognitionHints.isBrokenVariant(key, of: original),
+                  TrialRecognitionHints.suggestion(for: candidate, alternatives: [text]) == nil else { continue }
+            choices.append(candidate)
+            if choices.count == 2 { break }
+        }
+        return choices
+    }
 }
 
 enum TrialRecognitionHints {
-    static func suggestion(for text: String) -> String? {
-        let suspect = "高傘"
+    static func valid(_ candidate: String) -> Bool {
+        candidate.utf16.count <= 500 && candidate.contains { $0.isLetter || $0.isNumber }
+            && candidate.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+    }
+
+    static func key(_ text: String) -> String {
+        text.folding(options: .widthInsensitive, locale: nil)
+            .replacingOccurrences(of: #"(?<![0-9])[、。, ]|[、。, ](?![0-9])|[.!]+$"#, with: "", options: .regularExpression)
+    }
+
+    static func isBrokenVariant(_ candidate: String, of original: String) -> Bool {
+        if original.contains("よろしくお願い"),
+           candidate.range(of: #"(?:よしく|よろく|よろし)お願い"#, options: .regularExpression) != nil {
+            return true
+        }
+        return min(candidate.count, original.count) * 2 + 4 < max(candidate.count, original.count)
+    }
+
+    static func suggestion(for text: String, alternatives: [String] = []) -> String? {
+        guard !text.contains(where: { character in "「」『』“”\"".contains(character) }) else { return nil }
+        let suspect = text.contains("高傘") ? "高傘" : "高さ"
         guard let occurrence = text.range(of: suspect),
               !text[occurrence.upperBound...].contains(suspect),
-              !text.contains(where: { character in "「」『』“”\"".contains(character) }) else { return nil }
+              !(text.contains("高傘") && text.contains("高さ")) else { return nil }
 
-        let borrowed = #"(?:借りた|借りていた|お借りした)[ 　]*高傘[ 　]*を[、，,]?[ 　]*"#
-        let destination = #"(?:(?:受付け?|フロント|窓口|カウンター)[ 　]*[にへ][、，,]?[ 　]*)?"#
+        let borrowed = #"(?:借りた|借りていた|借りている|お借りした)[ 　]*(?:高傘|高さ)[ 　]*を[、，,]?[ 　]*"#
+        let destination = #"(?:(?:受付け?|フロント|窓口|カウンター)[ 　]*[にへ][、，,]?[ 　]*)"#
         let returning = #"(?:返す|返そう|返さな|返し(?:て|た|ま|に)|(?:返却|お返し)(?:する|し))"#
-        guard text.range(of: borrowed + destination + returning, options: .regularExpression) != nil else { return nil }
-        return text.replacingCharacters(in: occurrence, with: "傘")
+        let corrected = text.replacingCharacters(in: occurrence, with: "傘")
+        let correctedKey = key(corrected)
+        let supported = alternatives.contains { valid($0) && key($0) == correctedKey }
+        let objectBeforePlace = borrowed + destination + returning
+        let objectBeforeVerb = (suspect == "高傘" || supported ? "" : destination) + borrowed + returning
+        guard text.range(of: objectBeforePlace, options: .regularExpression) != nil ||
+                text.range(of: objectBeforeVerb, options: .regularExpression) != nil else { return nil }
+        return corrected
     }
 }
 

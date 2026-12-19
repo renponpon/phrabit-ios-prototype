@@ -199,6 +199,9 @@
 
   function invitation(phrase, text, english, offer) {
     const prompt = "自分が誘いを断るのか、返事を保留するのか、相手に行動を控えてほしいのか確認してください。";
+    if (/参加でき(?:ません|ない)/u.test(phrase) && /(?:今度|次回|次も|また).{0,8}誘って(?:ください|ほしい|ね|$)/u.test(phrase)) {
+      return ask("invitation", "今回は参加できないことと、次はまた誘ってほしいことの両方が伝わるか確認してください。");
+    }
     if (/遠慮(?:なく|せず|しな(?:い|くて))/u.test(phrase)) {
       return (english ? /\b(?:feel free|don't hesitate|do not hesitate|no need to be shy|help yourself)\b/u : /不用客气|不必客气|别客气|尽管|请随[意时]|不要客气/u).test(text)
         ? clear : ask("invitation", "遠慮しないでほしいという勧めが、禁止や辞退になっていないか確認してください。");
@@ -967,10 +970,35 @@
     return values;
   }
 
+  function correctedHour(phrase, text) {
+    const change = /([0-9一二三四五六七八九十零]+)時(?:では|じゃ)なくて?(?:午前|午後)?([0-9一二三四五六七八九十零]+)時(?!間|点|代)/u.exec(phrase);
+    if (!change) return;
+    const [oldHour] = numbers(change[1], false);
+    const [newHour] = numbers(change[2], false);
+    if (!(oldHour <= 23 && newHour <= 23) || oldHour === newHour) return;
+    const parts = contrast(text.replace(/\s/gu, ""), false);
+    function hourIn(fragment) {
+      const hours = Array.from(fragment.matchAll(/([0-9零一二三四五六七八九十两兩]+)(?:点|點|时|時)(?!间|間|候)/gu));
+      if (hours.length === 1) return numbers(hours[0][1], false)[0];
+    }
+    const rejected = parts && hourIn(parts.no);
+    const chosen = parts && hourIn(parts.yes);
+    if (rejected === newHour && chosen === oldHour) {
+      return ask("unsafe", "訂正前と訂正後の時刻が逆になっています。正しい時刻だけで言い換えてください。");
+    }
+    if (rejected !== oldHour || chosen !== newHour) {
+      return ask("time", "どちらの時刻が正しいか、訳文で確認してください。");
+    }
+  }
+
   function anchorRisk(source, language, target) {
     const phrase = source.normalize("NFKC").replace(/\s/gu, "");
     const english = language === "en";
     const text = target.normalize("NFKC").toLowerCase().replace(/[‘’]/gu, "'");
+    if (!english) {
+      const time = correctedHour(phrase.replace(/[、,]/gu, ""), text);
+      if (time) return time;
+    }
     if (/[\u3041-\u3096]{2,}/u.test(phrase) &&
         (phrase === text.replace(/\s/gu, "") || /(?:でした|ています|ません|ください|でしょう|ですか)[。？！!?]?$/u.test(text))) {
       return ask("language", "日本語が訳に残っています。言い換えてもう一度翻訳してください。");

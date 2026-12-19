@@ -342,11 +342,25 @@ struct TrialChecks {
         model.scene(.active)
         model.changeLanguage(.zh)
         precondition(!model.usesDaily && model.connectionTitle == "端末内")
+        mic.transcript = "帰る前に借りた高さを受付に返してね。"
+        let umbrella = "帰る前に借りた傘を受付に返してね。"
+        mic.alternatives = []
+        model.beginVoice()
+        try await eventually { model.phase == .recording }
+        model.finishVoice(automatic: true)
+        try await eventually { model.idle }
+        precondition(model.input == mic.transcript && model.recognitionSuggestion == umbrella)
+        model.submit()
+        precondition(model.idle && apple.inputs.isEmpty && model.answer == nil)
         precondition(model.attachDaily(remote) && model.usesDaily && model.connectionTitle == "Terra")
+        model.sendDaily()
+        precondition(model.idle && remote.requests.isEmpty && model.recognitionSuggestion == umbrella)
+        model.resolveRecognition(useSuggestion: true)
+        precondition(model.input == umbrella && remote.requests.isEmpty && apple.inputs.isEmpty)
         mic.transcript = "昨日借りた高傘をフロントに返します。"
         let corrected = "昨日借りた傘をフロントに返します。"
         let alternative = "昨日借りた日傘をフロントに返します。"
-        mic.alternatives = [corrected, alternative]
+        mic.alternatives = [corrected, "昨日借りた傘を、フロントに返します", alternative]
         for accept in [false, true] {
             model.beginVoice()
             try await eventually { model.phase == .recording }
@@ -366,7 +380,7 @@ struct TrialChecks {
         }
         mic.transcript = "水をもう少し"
         let revised = "水をもう少しください。"
-        mic.alternatives = [revised]
+        mic.alternatives = ["水を、もう少し。", revised, "水をもう少しください"]
         model.beginVoice()
         try await eventually { model.phase == .recording }
         model.finishVoice()

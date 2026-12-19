@@ -1016,13 +1016,14 @@ final class TrialSession: ObservableObject {
             try check(ticket)
             let clean = try normalized(text)
             #if PHRABIT_DAILY_BETA
-            let suggestion = checkOnly ? nil : TrialRecognitionHints.suggestion(for: clean)
+            let suggestion = checkOnly ? nil : TrialRecognitionHints.suggestion(for: clean, alternatives: transcript.alternatives)
+            let choices = checkOnly ? [] : transcript.choices(excluding: suggestion)
             if usesDaily || suggestion != nil {
                 if resultRoute == "Terra" { lastSent = nil }
                 clearResult()
                 input = clean
                 recognitionSuggestion = suggestion
-                recognitionAlternatives = transcript.alternatives.filter { $0 != suggestion }
+                recognitionAlternatives = choices
                 localInputOnly = true
                 automaticStop = automatic
                 complete(automatic ? "14.8秒で自動停止しました。未送信です。" : "")
@@ -1036,7 +1037,7 @@ final class TrialSession: ObservableObject {
             do {
                 try await translate(clean, ticket: ticket, stopped: start, automatic: automatic)
                 #if PHRABIT_DAILY_BETA
-                if !checkOnly { recognitionAlternatives = transcript.alternatives }
+                if !checkOnly { recognitionAlternatives = choices }
                 #endif
             } catch {
                 if current == ticket, !checkOnly, active, input != clean, !(error is CancellationError) {

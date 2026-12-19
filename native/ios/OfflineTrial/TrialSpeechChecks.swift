@@ -63,7 +63,7 @@ struct TrialSpeechChecks {
         builder.append("待ちます。", alternatives: ["待ってます。", "待った。"])
         let transcript = try builder.finish()
         precondition(transcript.text == "今日、駅で待ちます。")
-        precondition(transcript.alternatives == ["今日、駅へ待ちます。", "今日、駅で待ってます。"])
+        precondition(transcript.choices() == ["今日、駅へ待ちます。", "今日、駅で待ってます。"])
         var empty = TrialTranscript.Builder()
         empty.append("", alternatives: ["採用しません"])
         precondition((try? empty.finish()) == nil)
@@ -71,10 +71,36 @@ struct TrialSpeechChecks {
         single.append("お茶", alternatives: [String(repeating: "あ", count: 501), " お茶 "])
         let clean = try single.finish()
         precondition(clean.text == "お茶" && clean.alternatives.isEmpty)
+
+        var greeting = TrialTranscript.Builder()
+        greeting.append("よろしく", alternatives: ["よしく", "よろしく。", "よろく"])
+        greeting.append("お願いします。", alternatives: ["お願いいたします。", "お願い いたします", "お願いします！"])
+        let polite = try greeting.finish()
+        precondition(polite.text == "よろしくお願いします。")
+        precondition(polite.choices() == ["よろしくお願いいたします。"])
+        let noisy = TrialTranscript(text: "よろしくお願いします。",
+                                    alternatives: ["よしくお願いします。", "よろしく。お願いします。", "よろしく　お願いします", "。", "よろ\u{202e}しく", "よ\nろしく"])
+        precondition(noisy.choices().isEmpty)
+        let quantity = TrialTranscript(text: "水を１.５リットル買う。",
+                                       alternatives: ["水を1.5リットル買う", "水を15リットル買う。", "水を1.5リットル買わない。"])
+        precondition(quantity.choices() == ["水を15リットル買う。", "水を1.5リットル買わない。"])
+        let time = TrialTranscript(text: "３時に行く。", alternatives: ["3時に行く。", "３時に行く？", "４時に行く。"])
+        precondition(time.choices() == ["３時に行く？", "４時に行く。"])
+        let correct = TrialTranscript(text: "借りた傘を返す。", alternatives: ["借りた高さを返す。", "借りた日傘を返す。"])
+        precondition(correct.choices() == ["借りた日傘を返す。"])
+        var limited = TrialTranscript.Builder()
+        limited.append("最初", alternatives: (1...50).map { "候補\($0)" })
+        limited.append("です。", alternatives: [])
+        let bounded = try limited.finish()
+        precondition(bounded.alternatives.count == 12 && bounded.choices() == ["候補1です。", "候補2です。"])
     }
 
     private static func checkRecognitionHints() throws {
         for (original, expected) in [
+            ("帰る前に借りた高さを受付に返してね。", "帰る前に借りた傘を受付に返してね。"),
+            ("フロントに、借りた高さを返してね。", "フロントに、借りた傘を返してね。"),
+            ("借りている高さを、窓口へ返却します。", "借りている傘を、窓口へ返却します。"),
+            ("お借りした 高さ を カウンター に返そう！", "お借りした 傘 を カウンター に返そう！"),
             ("出発前に借りた高傘を受付に返してください。", "出発前に借りた傘を受付に返してください。"),
             ("駅で借りた高傘を返したよ。ありがとう。", "駅で借りた傘を返したよ。ありがとう。"),
             ("お借りした高傘を、フロントへ返却します。", "お借りした傘を、フロントへ返却します。"),
@@ -86,6 +112,10 @@ struct TrialSpeechChecks {
             precondition(TrialRecognitionHints.suggestion(for: expected) == nil)
         }
         for original in [
+            "高さ", "借りた机の高さを受付に伝えて。", "借りた高さを調整する。", "借りた高さを返します。",
+            "借りた高さを受付に返金する。", "借りた高さを受付に。返すのは鍵です。", "借りた高さを受付に返し縫いで直す。",
+            "高さを測ってから借りた高さを受付に返す。", "「借りた高さを受付に返して」と書いた。",
+            "借りた高さを受付に返してから高傘さんに連絡して。", "借りた雨傘を受付へ返す。",
             "", "高傘", "高傘さんに借りた傘を受付に返してね。", "借りた高い傘を返す。",
             "借りた日傘を受付に返す。", "傘の高さを調整して。", "高傘を受付に返してください。",
             "借りた高傘をなくした。受付に本を返してね。", "借りた高傘を受付に返金してもらう。",
@@ -95,6 +125,13 @@ struct TrialSpeechChecks {
         ] {
             precondition(TrialRecognitionHints.suggestion(for: original) == nil)
         }
+        let fragment = "借りた高さを返します。"
+        let evidence = ["借りた傘を、返します", "借りた日傘を返します。"]
+        let suggestion = TrialRecognitionHints.suggestion(for: fragment, alternatives: evidence)
+        precondition(suggestion == "借りた傘を返します。")
+        precondition(TrialTranscript(text: fragment, alternatives: evidence).choices(excluding: suggestion) == [evidence[1]])
+        precondition(TrialRecognitionHints.suggestion(for: fragment, alternatives: ["借りた日傘を返します。", "借りた傘を返しません。"]) == nil)
+        precondition(TrialRecognitionHints.suggestion(for: "机の高さを測る。", alternatives: ["机の傘を測る。"]) == nil)
     }
 
     private static func checkCleanup() throws {
