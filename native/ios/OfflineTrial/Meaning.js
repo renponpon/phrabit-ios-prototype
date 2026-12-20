@@ -204,6 +204,7 @@
       const when = declineNow[1] === "今日" ? "今天" : "这次";
       const clauses = text.replace(/[。.!！]$/u, "").split(/[,，。;；]/u);
       if (clauses.length === 2 && /^(?:不过|但是|但)?下次请?再(?:约|邀请)我(?:吧|哦)?$/u.test(clauses[1])) {
+        if (clauses[0].startsWith(when) && /^就先不(?:去|参加)了$/u.test(clauses[0].slice(when.length))) return clear;
         if (clauses[0].startsWith(when + "我") || clauses[0].startsWith("我" + when)) {
           const refusal = clauses[0].slice(when.length + 1);
           if (/^就?先?不(?:去|参加)了$/u.test(refusal)) return clear;

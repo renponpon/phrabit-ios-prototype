@@ -71,6 +71,31 @@ test("a present refusal and a request to be invited again must both match", () =
   }
 });
 
+test("an omitted speaker needs both a precise refusal and an invitation addressed to me", () => {
+  const source = "今日は遠慮しておくけど、また誘ってね。";
+  const translation = "今天就先不去了，不过下次再约我吧。";
+  const reading = "jīn tiān jiù xiān bú qù le, bú guò xià cì zài yuē wǒ ba.";
+  const result = review(source, translation, reading);
+  assert.equal(result.topic, null);
+  assert.equal(result.reading.text, reading);
+  assert.equal(review(source, translation, "jīn tiān").reading.text, null);
+  assert.equal(review("今回は遠慮します。また誘ってください。", "这次就先不参加了。下次请再邀请我吧！").topic, null);
+
+  for (const text of [
+    "今天就先不去了。", "今天先不客气了，下次再邀请吧。", "今天我就不客气了。再邀请我哦。",
+    "今天就先不客气了，不过下次再约我吧。", "今天就先去了，下次再约我吧。",
+    "今天就先不去了，下次再约吧。", "今天就先不去了，下次我再约你吧。",
+    "今天就先不去了，不过下次别再约我吧。", "今天就先不去了，下次再约他吧。",
+    "今天就先不去了，下次再约我吧？", "今天就先不去了，下次再约我吧。其实我会去。",
+    "明天就先不去了，下次再约我吧。", "今天你就先不去了，下次再约我吧。",
+    "今天就先不去了，明天再约我吧。", "今天不去了，下次再约我吧。"
+  ]) assert.ok(review(source, text).topic, text);
+  for (const other of ["今回は遠慮しておくけど、また誘ってね。", "今日は遠慮しておくけどまた誘ってね？",
+    "今日は遠慮しておくけど次は私から誘うよ。", "今日は参加できません。また今度誘ってください。"]) {
+    assert.ok(review(other, translation).topic, other);
+  }
+});
+
 test("clear requests never show a misleading translation or need confirmation", () => {
   for (const [source, chinese, traditional, english, reading] of [
     ["お箸をもう１膳いただけますか？", "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？",

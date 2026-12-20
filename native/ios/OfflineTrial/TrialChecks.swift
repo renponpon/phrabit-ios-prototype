@@ -347,7 +347,7 @@ struct TrialChecks {
         let intended = "今日は遠慮しておくけど、また誘ってね。"
         mic.transcript = "今日は遠慮しておくけど、また誘ってね？"
         mic.alternatives = [intended, "今日は遠慮しておくけどまた誘ってね"]
-        remote.reply = ("我今天就不去了，不过下次再约我吧。", "wǒ jīn tiān jiù bú qù le, bú guò xià cì zài yuē wǒ ba.")
+        remote.reply = ("今天就先不去了，不过下次再约我吧。", "jīn tiān jiù xiān bú qù le, bú guò xià cì zài yuē wǒ ba.")
         model.beginVoice()
         try await eventually { model.phase == .recording }
         model.finishVoice()
@@ -358,7 +358,7 @@ struct TrialChecks {
         model.sendDaily()
         try await eventually { model.idle && model.deck != nil }
         precondition(model.answer?.confirmed == true && model.answer?.reading == remote.reply.reading)
-        apple.output = "我今天就不去了，下次别再约我了。"
+        apple.output = "今天就先不去了，下次别再约我了。"
         model.submit()
         try await eventually { model.idle }
         precondition(model.answer?.confirmed == false && model.canRestoreTerra)
@@ -369,6 +369,7 @@ struct TrialChecks {
         precondition(model.answer?.confirmed == true && model.answer?.text == remote.reply.text)
         model.save()
         precondition(model.deck?.cards.first?.phrase.source == intended && remote.requests == [intended])
+        precondition(model.deck?.cards.first?.phrase.reading == remote.reply.reading)
         model.disconnectDaily()
     }
 

@@ -18,7 +18,7 @@ REPO = "renponpon/phrabit-ios-prototype"
 WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/main"
 APP = "PhrabitTextPilot"
 VOICE_BUILD = "16.1"
-DAILY_BUILD = "19.1"
+DAILY_BUILD = "20.1"
 FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 
