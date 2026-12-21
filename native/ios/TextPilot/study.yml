@@ -1,0 +1,74 @@
+name: PhrabitTextPilot
+options:
+  deploymentTarget:
+    iOS: "27.0"
+  developmentLanguage: ja
+targets:
+  PhrabitTextPilot:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: TextPilot.xcconfig
+      Release: TextPilot.xcconfig
+    sources:
+      - DailyBeta.swift
+      - StudyScreen.swift
+      - IntegratedSession.swift
+      - IntegratedBridge.swift
+      - ../OfflineLab/LabCore.swift
+      - ../OfflineLab/LabQuality.swift
+      - ../OfflineLab/LabModel.swift
+      - ../OfflineLab/LabSpeech.swift
+      - ../OfflineTrial/TrialCore.swift
+      - ../OfflineTrial/TrialDeck.swift
+      - ../OfflineTrial/TrialMeasurement.swift
+      - ../OfflineTrial/TrialTranslator.swift
+      - ../OfflineTrial/TrialShortcut.swift
+      - ../OfflineTrial/TrialScreen.swift
+      - ../OfflineTrial/TrialStudyViews.swift
+      - path: ../OfflineLab/Quality.js
+        buildPhase: resources
+      - path: ../OfflineTrial/Meaning.js
+        buildPhase: resources
+      - path: ../OfflineTrial/StudyNotes.js
+        buildPhase: resources
+      - path: Daily/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - PilotBrowser.swift
+      - TrialDeviceConnection.swift
+      - ../OfflineTrial/TrialSession.swift
+      - ../OfflineTrial/TrialSpeech.swift
+      - ../OfflineTrial/TrialSpeechPolicy.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift
+      - ../PhrabitCapture/GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift
+      - ../PhrabitCapture/App/Assets.xcassets
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PHRABIT_TEXT_PILOT PHRABIT_VOICE_PILOT PHRABIT_SPEECH_STREAM PHRABIT_FIXED_LAB PHRABIT_DAILY_BETA PHRABIT_INTEGRATED_STUDY"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "24.1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Study-Info.plist
+      properties:
+        PhrabitIntegrationHost: "$(INTEGRATION_PREVIEW_HOST)"
+        StudyHostDigest: "$(STUDY_HOST_DIGEST)"
+        CFBundleDisplayName: Phrabit β
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"
+        NSMicrophoneUsageDescription: 最長14.8秒の音声を端末内で文字にします。音声は保存・送信しません。Terra接続時は送信操作で日本語を、解説付きの追加操作で日本語と訳文をOpenAIに送ります。
+        NSSpeechRecognitionUsageDescription: 端末内だけで日本語の音声を認識します。途中の認識結果は送りません。
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+schemes:
+  PhrabitTextPilot:
+    build:
+      targets:
+        PhrabitTextPilot: all

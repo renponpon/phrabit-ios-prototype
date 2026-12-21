@@ -13,6 +13,11 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var home: (id: UUID, language: String)?
     private var recording: UUID?
     private var generation = UUID()
+    #if PHRABIT_INTEGRATED_STUDY
+    var settings: (() -> Void)?
+    private var recent: (id: UUID, source: String, target: String)?
+    private var explaining = false
+    #endif
     private lazy var session = IntegratedSession(stillActive: { [weak self] in self?.validPage != nil },
         online: self.online, emit: { [weak self] fields in self?.deliver(fields) })
 
@@ -33,15 +38,18 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     private static let gesture = """
     document.addEventListener('click', event => {
+      if (document.documentElement.dataset.phrabitStudy !== "24.1") return;
       if (!event.isTrusted || document.visibilityState !== 'visible') return;
       const button = event.target.closest('button:enabled');
       if (!button || button.closest('[inert]')) return;
-      const action = button.dataset.phrabitSubmit === 'text' ? 'translate'
+      const action = button.dataset.phrabitSettings === 'open' ? 'settings'
+        : button.dataset.phrabitStudy ? 'study'
+        : button.dataset.phrabitSubmit === 'text' ? 'translate'
         : button.dataset.phrabitInput === 'start' ? 'start' : null;
       if (!action) return;
-      const inputs = Array.from(button.closest('main').querySelectorAll('textarea')).filter(input => input.getClientRects().length);
-      if (inputs.length !== 1) return;
-      const source = action === 'translate' ? inputs[0].value.trim() : '';
+      const inputs = Array.from(document.querySelectorAll('textarea')).filter(input => input.getClientRects().length);
+      if (['translate','start'].includes(action) && inputs.length !== 1) return;
+      const source = action === 'translate' ? inputs[0].value.trim() : action === 'study' ? button.dataset.phrabitStudy : '';
       window.webkit.messageHandlers.phrabitChosen.postMessage({ action, source }).catch(() => {});
     }, true);
     """
@@ -49,7 +57,7 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var validPage: URL? {
         guard active, UIApplication.shared.applicationState == .active, let web, web.window != nil,
               let url = web.url, url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil, ["/", "/add", "/conversation"].contains(url.path), allowed(url)
+              url.port == nil, allowed(url)
         else { return nil }
         return url
     }
@@ -62,6 +70,10 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
             recording = nil
             home = nil
             session.interrupt()
+            #if PHRABIT_INTEGRATED_STUDY
+            recent = nil
+            explaining = false
+            #endif
         }
     }
 
@@ -73,14 +85,18 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
         web = nil
     }
 
-    func receiveAuthenticatedShortcut() {
-        guard let page = validPage, page.path != "/conversation", let home, home.language == "ja",
+    func receiveAuthenticatedShortcut(_ request: ContinuousClock.Instant) {
+        guard let page = validPage, ["/", "/add"].contains(page.path), let home, home.language == "ja",
               recording == nil, UserDefaults.standard.bool(forKey: TrialLaunch.optIn),
-              TrialLaunch.take() != nil else { return }
+              request.duration(to: .now) < .seconds(5) else { return }
         recording = home.id
         let token = generation
         Task { [weak self] in
             guard let self, self.generation == token, self.recording == home.id else { return }
+            guard self.validPage == page, request.duration(to: .now) < .seconds(5) else {
+                self.recording = nil
+                return
+            }
             do {
                 try await self.session.startInput(id: home.id, language: "ja", fromAuthenticatedShortcut: true)
             } catch {
@@ -108,7 +124,7 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
         if message.name == "phrabitChosen" {
             ticket = nil
-            guard let text = body["source"], text.utf16.count <= 500, ["start", "translate"].contains(action) else {
+            guard let text = body["source"], text.utf16.count <= 500, ["start", "translate", "study", "settings"].contains(action) else {
                 replyHandler(nil, "invalid")
                 return
             }
@@ -116,13 +132,27 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(true, nil)
             return
         }
-        guard message.name == "phrabitIntegrated", let raw = body["id"], let id = UUID(uuidString: raw) else {
+        guard message.name == "phrabitIntegrated" else { replyHandler(nil, "invalid"); return }
+        #if PHRABIT_INTEGRATED_STUDY
+        if action == "status" {
+            replyHandler(online() != nil, nil)
+            return
+        }
+        if action == "settings" {
+            defer { ticket = nil }
+            guard ticket?.action == action, ticket?.page == page, let time = ticket?.time,
+                  time.duration(to: .now) < .seconds(1), recording == nil else { replyHandler(nil, "tap"); return }
+            replyHandler(true, nil)
+            settings?()
+            return
+        }
+        #endif
+        guard let raw = body["id"], let id = UUID(uuidString: raw) else {
             replyHandler(nil, "invalid")
             return
         }
-        if action == "ready", page.path != "/conversation", let language = body["language"] {
+        if action == "ready", ["/", "/add"].contains(page.path), let language = body["language"] {
             home = (id, language)
-            receiveAuthenticatedShortcut()
             replyHandler(true, nil)
             return
         }
@@ -134,6 +164,7 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
         let consent = ticket
         ticket = nil
+        guard ["/", "/add", "/conversation"].contains(page.path) else { replyHandler(nil, "page"); return }
         if action == "stop" {
             guard recording == id else { replyHandler(nil, "inactive"); return }
         } else {
@@ -161,10 +192,33 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
                     replyHandler(true, nil)
                 case "translate":
                     guard let source = consent?.source, source == body["source"] else { throw IntegratedSession.Issue.invalid }
+                    #if PHRABIT_INTEGRATED_STUDY
+                    guard !self.explaining else { throw IntegratedSession.Issue.unavailable }
+                    self.recent = nil
+                    #endif
                     let allowed = body["route"] == "preferTerra" && body["direction"] == "ja-to-zh" && self.approved(source)
                     let result = try await self.session.submit(body, confirmedText: source, permitsTerra: allowed)
                     guard token == self.generation, self.validPage == page else { throw IntegratedSession.Issue.interrupted }
+                    #if PHRABIT_INTEGRATED_STUDY
+                    if allowed, result["engine"] == "terra", let target = result["text"] {
+                        self.recent = (id, source, target)
+                    }
+                    #endif
                     replyHandler(result, nil)
+                #if PHRABIT_INTEGRATED_STUDY
+                case "study":
+                    guard let last = self.recent, last.id == id, consent?.source == raw, body.count == 4,
+                          last.source == body["source"], last.target == body["target"],
+                          self.approved(last.source), let service = self.online() as? DailyConnection,
+                          !self.explaining else { throw IntegratedSession.Issue.invalid }
+                    self.recent = nil
+                    self.explaining = true
+                    defer { if self.generation == token { self.explaining = false } }
+                    var result = try await service.lesson(last.source, target: last.target)
+                    guard self.generation == token, self.validPage != nil else { throw IntegratedSession.Issue.interrupted }
+                    result["id"] = raw
+                    replyHandler(result, nil)
+                #endif
                 default: throw IntegratedSession.Issue.invalid
                 }
             } catch {

@@ -51,9 +51,13 @@ final class DailyConnection: DailyTransport {
     }
 
     private var connected: Bool {
-        enabled && networkAvailable() && browser.ready && browser.page != nil && browser.web.url == browser.page &&
-            !browser.web.isLoading && UIApplication.shared.applicationState == .active &&
-            Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "22.1"
+        #if PHRABIT_INTEGRATED_STUDY
+        let buildAllowed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "24.1"
+        #else
+        let buildAllowed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "22.1"
+        #endif
+        return buildAllowed && enabled && networkAvailable() && browser.ready && browser.page != nil &&
+            browser.web.url == browser.page && !browser.web.isLoading && UIApplication.shared.applicationState == .active
     }
 
     func prepareDevice() {
@@ -66,8 +70,22 @@ final class DailyConnection: DailyTransport {
     }
 
     func translate(_ text: String) async throws -> TrialTextResult {
+        try await perform(text) { service, request in try await service.translate(request) }
+    }
+
+    #if PHRABIT_INTEGRATED_STUDY
+    func lesson(_ text: String, target: String) async throws -> [String:String] {
+        try await perform(text) { service, request in try await service.lesson(request, target: target) }
+    }
+    #endif
+
+    private var submitting = false
+    private func perform<Value>(_ text: String,
+                                send: @MainActor (TrialVerifiedTextService, TrialTextRequest) async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
-        guard connected, DailyInput.accepts(text) else { throw DailyPreparationIssue.connection }
+        guard connected, !submitting, DailyInput.accepts(text) else { throw DailyPreparationIssue.connection }
+        submitting = true
+        defer { submitting = false }
         if ContinuousClock.now >= started.advanced(by: .seconds(20)) { invalidate() }
         prepareDevice()
         guard let pending = warming else { throw DailyPreparationIssue.failed }
@@ -89,7 +107,7 @@ final class DailyConnection: DailyTransport {
             try Task.checkCancellation()
             throw DailyPreparationIssue.failed
         }
-        return try await service.translate(request)
+        return try await send(service, request)
     }
 
     func invalidate() {
@@ -168,6 +186,8 @@ struct DailyBetaApp: App {
     var body: some Scene {
         #if PHRABIT_INTEGRATION_PREVIEW
         WindowGroup { IntegratedPreviewScreen().preferredColorScheme(.dark) }
+        #elseif PHRABIT_INTEGRATED_STUDY
+        WindowGroup { StudyScreen().preferredColorScheme(.dark) }
         #else
         WindowGroup { TrialScreen().preferredColorScheme(.dark) }
         #endif

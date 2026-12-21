@@ -277,6 +277,35 @@ final class TrialVerifiedTextService: TrialTextService {
     }
 
     func translate(_ request: TrialTextRequest) async throws -> TrialTextResult {
+        let data = try await deliver(request, studyTarget: nil)
+        #if PHRABIT_VOICE_PILOT
+        return try TrialTextResult.verifiedVoice(data, requestID: request.requestId)
+        #else
+        guard (1...8192).contains(data.count) else { throw TrialIssue.response }
+        let result = try JSONDecoder().decode(TrialTextResult.self, from: data)
+        guard result.requestId == request.requestId, result.isValid(for: request.language) else {
+            throw TrialIssue.response
+        }
+        return result
+        #endif
+    }
+
+    #if PHRABIT_INTEGRATED_STUDY
+    func lesson(_ request: TrialTextRequest, target: String) async throws -> [String:String] {
+        guard (1...80).contains(target.utf16.count) else { throw TrialIssue.input }
+        let data = try await deliver(request, studyTarget: target)
+        guard (1...2048).contains(data.count),
+              let result = try? JSONDecoder().decode([String:String].self, from: data),
+              result.count == 4, result["requestId"] == request.requestId,
+              let usage = result["usage"], (1...90).contains(usage.utf16.count),
+              let reply = result["reply"], (1...40).contains(reply.utf16.count),
+              let meaning = result["meaning"], (1...64).contains(meaning.utf16.count)
+        else { throw TrialIssue.response }
+        return ["usage": usage, "reply": reply, "meaning": meaning]
+    }
+    #endif
+
+    private func deliver(_ request: TrialTextRequest, studyTarget: String?) async throws -> Data {
         try checkAccess()
         #if PHRABIT_DAILY_BETA
         guard DailyInput.accepts(request.text), request.language == "zh" else { throw TrialIssue.input }
@@ -290,7 +319,17 @@ final class TrialVerifiedTextService: TrialTextService {
               request.text == request.text.trimmingCharacters(in: .whitespacesAndNewlines),
               request.text.range(of: #"[\p{Cc}\p{Cf}]"#, options: .regularExpression) == nil
         else { throw TrialIssue.input }
-        let body = try JSONEncoder().encode(request)
+        let body: Data
+        if let studyTarget {
+            #if PHRABIT_INTEGRATED_STUDY
+            body = try JSONEncoder().encode(["requestId": request.requestId, "language": request.language,
+                                             "text": request.text, "studyTarget": studyTarget])
+            #else
+            throw TrialIssue.input
+            #endif
+        } else {
+            body = try JSONEncoder().encode(request)
+        }
         guard body.count <= 2048 else { throw TrialIssue.input }
         #if PHRABIT_TEXT_PILOT
         guard let ticket = prepared, ticket.id == request.requestId, ticket.text == request.text else {
@@ -326,16 +365,7 @@ final class TrialVerifiedTextService: TrialTextService {
         guard (1...1024).contains(signature.count) else { throw TrialIssue.response }
         let data = try await gateway.deliver(body, nonce, signature.base64EncodedString())
         try checkAccess()
-        #if PHRABIT_VOICE_PILOT
-        return try TrialTextResult.verifiedVoice(data, requestID: request.requestId)
-        #else
-        guard (1...8192).contains(data.count) else { throw TrialIssue.response }
-        let result = try JSONDecoder().decode(TrialTextResult.self, from: data)
-        guard result.requestId == request.requestId, result.isValid(for: request.language) else {
-            throw TrialIssue.response
-        }
-        return result
-        #endif
+        return data
     }
 }
 
@@ -346,7 +376,11 @@ final class TrialVerifiedTextService: TrialTextService {
 #if !PHRABIT_TEXT_PILOT || PHRABIT_DAILY_BETA || PHRABIT_INTEGRATION_PREVIEW
 @MainActor
 enum TrialLaunch {
+    #if PHRABIT_INTEGRATED_STUDY
+    static let optIn = "IntegratedStudy.allowQuickCapture"
+    #else
     static let optIn = "OfflineTrial.allowQuickCapture"
+    #endif
     static let notification = Notification.Name("OfflineTrial.openVoice")
     private static var pending: ContinuousClock.Instant?
 

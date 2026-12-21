@@ -178,6 +178,9 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         var arguments: [String:Any] = ["expected":page.absoluteString, "path":path, "body":value, "headers":headers]
         #if PHRABIT_DAILY_BETA
         arguments["dailyBeta"] = true
+        #if PHRABIT_INTEGRATED_STUDY
+        arguments["studyBuild"] = true
+        #endif
         #elseif PHRABIT_VOICE_PILOT
         arguments["voiceSamples"] = PilotSentence.samples
         #endif
@@ -231,13 +234,18 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
           "/api/beta/challenge","/api/beta/translate"].includes(path)) throw Error("origin");
     const payload = JSON.parse(body);
     const fields = Object.keys(payload).sort().join();
-    const allowed = path === "/api/beta/translate" ? "language,requestId,text" :
+    const integrated = daily && typeof studyBuild !== "undefined" && studyBuild === true;
+    const lesson = integrated && path === "/api/beta/translate" && Object.hasOwn(payload,"studyTarget");
+    if (lesson && (typeof payload.studyTarget !== "string" || payload.studyTarget.length > 80 ||
+        !/\p{Script=Han}/u.test(payload.studyTarget) || /[^\p{Script=Han} ，。！？、：；“”‘’（）,.?!]/u.test(payload.studyTarget)))
+        throw Error("target");
+    const allowed = lesson ? "language,requestId,studyTarget,text" : path === "/api/beta/translate" ? "language,requestId,text" :
         path === "/api/beta/challenge" ? "requestId" :
         path.endsWith("/challenge") ? "keyHash,purpose" : "challengeId,keyHash,proof";
     if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
         throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
-    if (daily && path === "/api/ios/guest/challenge") outgoing["X-Phrabit-Build"] = "22.1";
+    if (daily && path === "/api/ios/guest/challenge") outgoing["X-Phrabit-Build"] = integrated ? "24.1" : "22.1";
     const voice = daily || (typeof voiceSamples !== "undefined" && Array.isArray(voiceSamples));
     if ((path === "/api/beta/challenge" || (voice && path === "/api/ios/guest/challenge")) &&
         headers["X-Device-Challenge"] !== undefined) {
@@ -285,6 +293,14 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             if (!data.trimEnd().endsWith("}")) return {status:0,issue:"interrupted"};
             stage = "format";
             const final = JSON.parse(data);
+            if (lesson) {
+                if (Object.keys(final).sort().join() !== "meaning,reply,requestId,usage" ||
+                    final.requestId !== payload.requestId ||
+                    ![final.usage,final.reply,final.meaning].every(field=>typeof field==="string" && field.trim() &&
+                      field.length<=90 && !/[\p{C}\p{Zl}\p{Zp}<>【】]/u.test(field)))
+                    return {status:0,issue:"format"};
+                return {status:result.status,data};
+            }
             if (Object.keys(final).sort().join() !== "reading,requestId,text" ||
                 typeof final.text !== "string" || final.text.length > 512 ||
                 !/\p{Script=Han}/u.test(final.text) ||
