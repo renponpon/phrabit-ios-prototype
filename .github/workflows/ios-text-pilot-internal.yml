@@ -24,7 +24,7 @@ concurrency:
   group: ios-accounts-only
   cancel-in-progress: false
 env:
-  INTEGRATION_PILOT: "24.1"
+  INTEGRATION_PILOT: "25.1"
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   REVIEWED_SHA: ${{ inputs.expected_commit }}
   OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
@@ -82,7 +82,7 @@ jobs:
         env:
           CONFIG_DIGEST: ${{ inputs.config_digest }}
           IOS_TERRA_PILOT_CONFIG: ${{ secrets.IOS_TERRA_PILOT_CONFIG }}
-          IOS_INTEGRATION_PREVIEW_HOST_241: ${{ secrets.IOS_INTEGRATION_PREVIEW_HOST_241 }}
+          IOS_INTEGRATION_PREVIEW_HOST_251: ${{ secrets.IOS_INTEGRATION_PREVIEW_HOST_251 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}

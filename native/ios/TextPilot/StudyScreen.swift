@@ -8,7 +8,7 @@ import WebKit
 enum StudyRoute {
     static func root(_ bundle: Bundle) -> URL? {
         guard bundle.bundleIdentifier == "com.phrabit.accounts",
-              bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "24.1",
+              bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "25.1",
               let host = bundle.object(forInfoDictionaryKey: "PhrabitIntegrationHost") as? String,
               host.range(of: #"\Aphrabit-integration-preview-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app\z"#,
                          options: .regularExpression) != nil,
@@ -31,7 +31,7 @@ enum StudyRoute {
 
     static let handoff = #"""
     if (location.origin !== expected || location.search || location.hash ||
-        document.documentElement.dataset.phrabitStudy !== "24.1" ||
+        document.documentElement.dataset.phrabitStudy !== "25.1" ||
         document.visibilityState !== 'visible' ||
         document.querySelector('dialog[open], [aria-modal="true"], [aria-label="意味の確認"]')) return 'stop';
     if (!['/', '/add'].includes(location.pathname)) {
@@ -197,7 +197,7 @@ final class StudyBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             StudyRoute.permits(url, root: root, login: false) &&
             http.value(forHTTPHeaderField: "Permissions-Policy")?.contains("microphone=()") == true &&
             http.value(forHTTPHeaderField: "Content-Security-Policy")?.contains("connect-src 'self'") == true &&
-            http.value(forHTTPHeaderField: "X-Phrabit-Study") == "24.1"
+            http.value(forHTTPHeaderField: "X-Phrabit-Study") == "25.1"
         return .allow
     }
 
@@ -257,20 +257,27 @@ private struct StudySettings: View {
     @AppStorage(TrialLaunch.optIn) private var shortcut = false
 
     var body: some View {
-        NavigationStack {
-            if connecting {
-                VStack {
-                    Text(pilot.message)
-                    StudyPage(web: pilot.web)
-                    if pilot.ready {
+        VStack(spacing: 0) {
+            if connecting && pilot.ready {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Text("Terraの準備ができました").font(.headline)
+                        Text("「Terraを使う」を押すと翻訳画面に戻ります。入力内容はまだ送信されていません。")
+                            .foregroundStyle(.secondary)
                         Button("Terraを使う") {
                             host.connect(pilot)
                             retained = host.connection != nil
-                        }.buttonStyle(.borderedProminent)
-                    } else {
-                        Button("接続し直す") { pilot.open() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding()
                 }
+            } else if connecting {
+                Text(pilot.message).font(.footnote).padding()
+                StudyPage(web: pilot.web)
+                Button("接続し直す") { pilot.open() }.padding()
             } else {
                 Form {
                     Section("音声入力") {
@@ -313,10 +320,9 @@ private struct StudySettings: View {
                     }
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            Button("閉じる") { host.showSettings = false }
-                .frame(maxWidth: .infinity).padding(.vertical, 12).background(.bar)
+            Divider()
+            Button(connecting ? "接続せずに戻る" : "閉じる") { host.showSettings = false }
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
         }
         .onDisappear { if !retained { pilot.close() } }
     }

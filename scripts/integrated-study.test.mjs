@@ -10,7 +10,7 @@ const AsyncFunction = (async()=>{}).constructor;
 const invoke = new AsyncFunction("location","document","fetch","expected","path","body","headers","webkit","dailyBeta","studyBuild",
   browser.match(/private static let exchange = #"""\r?\n([\s\S]*?)"""#/)[1]);
 
-test("24.1: same signed transport but distinct, bounded lesson shape and no extras", async () => {
+test("25.1: same signed transport but distinct, bounded lesson shape and no extras", async () => {
   const page = "https://phrabit-text-pilot-synthetic-renponpons-projects.vercel.app/pilot.html";
   const message = {requestId:"trial",language:"zh",text:"駅はどこですか？",studyTarget:"车站在哪里？"};
   const result = {requestId:"trial",usage:"駅の場所を尋ねます。",reply:"就在前面。",meaning:"すぐ前です。"};
@@ -37,12 +37,26 @@ test("single trusted action is required; only the freshly translated pair can be
   assert.match(bridge,/if \(!event\.isTrusted/);
   assert.match(bridge,/message\.frameInfo\.isMainFrame/);
   assert.match(bridge,/request\.duration\(to: \.now\) < \.seconds\(5\)/);
-  assert.match(screen,/document\.documentElement\.dataset\.phrabitStudy !== "24\.1"/);
+  assert.match(screen,/document\.documentElement\.dataset\.phrabitStudy !== "25\.1"/);
   assert.match(screen,/X-Phrabit-Study/);
   assert.match(screen,/WKWebsiteDataStore\(forIdentifier:/);
   assert.doesNotMatch(screen,/URLSession|generateKey|\.register\(|api\.openai|cards-v1\.json|\.submit\(/);
   const spec=read("study.yml");
   assert.match(spec,/PHRABIT_INTEGRATED_STUDY/);
-  assert.match(spec,/CURRENT_PROJECT_VERSION: "24\.1"/);
+  assert.match(spec,/CURRENT_PROJECT_VERSION: "25\.1"/);
   assert.doesNotMatch(spec,/UIBackgroundModes|NSAppTransportSecurity|IntegratedPreview|\.appex/);
+});
+
+test("a verified login replaces the web page with an explicit Terra choice, separate from dismissal", () => {
+  const settings = screen.slice(screen.indexOf("private struct StudySettings:"),screen.indexOf("struct StudyScreen:"));
+  const ready = settings.match(/if connecting && pilot\.ready \{([\s\S]*?)\} else if connecting \{/);
+  assert.ok(ready, "the ready state must not share the login page layout");
+  assert.doesNotMatch(ready[1], /StudyPage|pilot\.open\(/);
+  assert.match(ready[1], /Button\("Terraを使う"\) \{\s*host\.connect\(pilot\)/);
+  assert.equal(settings.match(/host\.connect\(pilot\)/g)?.length, 1);
+  assert.match(settings, /else if connecting \{[\s\S]*StudyPage\(web: pilot\.web\)/);
+  assert.doesNotMatch(settings, /\.safeAreaInset\(edge: \.bottom\)|\.overlay\b/);
+  assert.match(settings, /\.onDisappear \{ if !retained \{ pilot\.close\(\) \} \}/);
+  assert.match(screen, /guard browser\.ready, foreground, showSettings else \{ return \}/);
+  assert.match(screen, /onDismiss: \{ host\.refresh\(\) \}/);
 });

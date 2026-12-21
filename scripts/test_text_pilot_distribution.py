@@ -158,15 +158,15 @@ class TextPilotDistributionTests(unittest.TestCase):
                     pilot.inspect(app, "23.1", pilot.MOCK_HOST)
 
     def test_integrated_study_requires_first_attempt_and_two_pinned_hosts(self):
-        study = dict(self.env, GITHUB_RUN_NUMBER="14", INTEGRATION_PILOT="24.1")
+        study = dict(self.env, GITHUB_RUN_NUMBER="15", INTEGRATION_PILOT="25.1")
         for stage in ("verify", "project", "sign", "upload", "clean"):
-            self.assertEqual(pilot.context(study, stage), "24.1")
-        for override in ({"GITHUB_RUN_NUMBER": "13"}, {"GITHUB_RUN_NUMBER": "15"}, {"GITHUB_RUN_ATTEMPT": "2"},
+            self.assertEqual(pilot.context(study, stage), "25.1")
+        for override in ({"GITHUB_RUN_NUMBER": "14"}, {"GITHUB_RUN_NUMBER": "16"}, {"GITHUB_RUN_ATTEMPT": "2"},
                          {"INTEGRATION_PILOT": "23.1"}, {"INTEGRATION_PILOT": "42.1"}, {"VOICE_PILOT": "22.1"},
-                         {"IOS_INTEGRATION_PREVIEW_HOST_231": "old"}, {"OWNER_ONLY": "false"}):
+                         {"IOS_INTEGRATION_PREVIEW_HOST_231": "old"}, {"IOS_INTEGRATION_PREVIEW_HOST_241": "old"}, {"OWNER_ONLY": "false"}):
             with self.assertRaises(PilotError):
                 pilot.context({**study, **override}, "sign")
-        settings = pilot.build_args(Path("fixture"), "24.1", self.host, pilot.MOCK_HOST)
+        settings = pilot.build_args(Path("fixture"), "25.1", self.host, pilot.MOCK_HOST)
         self.assertIn("INTEGRATION_PREVIEW_HOST=" + pilot.MOCK_HOST, settings)
         self.assertIn("PILOT_PREVIEW_HOST=" + self.host, settings)
         self.assertIn("STUDY_HOST_DIGEST=" + hashlib.sha256(pilot.MOCK_HOST.encode()).hexdigest(), settings)
@@ -184,7 +184,7 @@ class TextPilotDistributionTests(unittest.TestCase):
 
     def test_study_package_requires_disclosure_and_rejects_simulation(self):
         info = dict(CFBundleIdentifier="com.phrabit.accounts", CFBundleExecutable=pilot.APP, UIDeviceFamily=[1],
-                    CFBundleVersion="24.1", CFBundleShortVersionString="0.1.0", MinimumOSVersion="27.0",
+                    CFBundleVersion="25.1", CFBundleShortVersionString="0.1.0", MinimumOSVersion="27.0",
                     CFBundleDisplayName="Phrabit β", PhrabitIntegrationHost=pilot.MOCK_HOST,
                     PhrabitTextPilotHost=self.host, StudyHostDigest=hashlib.sha256(pilot.MOCK_HOST.encode()).hexdigest(),
                     NSMicrophoneUsageDescription="端末内14.8秒。音声は保存・送信しません。解説付きの追加操作で日本語と訳文をOpenAIへ",
@@ -193,7 +193,7 @@ class TextPilotDistributionTests(unittest.TestCase):
                            ("PhrabitIntegrationHost", "phrabit.com"), ("CFBundleVersion", "42.1"),
                            ("NSMicrophoneUsageDescription", "端末内14.8秒OpenAI"), ("UIBackgroundModes", ["audio"])):
             with self.assertRaises(PilotError):
-                pilot.check_info({**info, key: value}, "24.1", self.host, pilot.MOCK_HOST)
+                pilot.check_info({**info, key: value}, "25.1", self.host, pilot.MOCK_HOST)
         with tempfile.TemporaryDirectory() as folder, patch.object(pilot, "verify_voice_symbols") as symbols:
             app = Path(folder)
             (app / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -202,14 +202,14 @@ class TextPilotDistributionTests(unittest.TestCase):
             binary = (b"WKWebView DCAppAttestService /api/beta/translate phrabit-daily-zh-v1 phrabit:iphone-open "
                       b"phrabitChosen phrabit:study-status studyTarget phrabit:study-interrupted")
             (app / pilot.APP).write_bytes(binary)
-            pilot.inspect(app, "24.1", self.host, study_host=pilot.MOCK_HOST)
+            pilot.inspect(app, "25.1", self.host, study_host=pilot.MOCK_HOST)
             symbols.assert_called_once_with(app / pilot.APP)
             with self.assertRaises(PilotError):
-                pilot.inspect(app, "24.1", self.host, "T123456789", study_host=pilot.MOCK_HOST)
+                pilot.inspect(app, "25.1", self.host, "T123456789", study_host=pilot.MOCK_HOST)
             for invalid in (binary + b"/simulation.js", binary + b"api.openai.com", binary.replace(b"studyTarget", b"")):
                 (app / pilot.APP).write_bytes(invalid)
                 with self.assertRaises(PilotError):
-                    pilot.inspect(app, "24.1", self.host, study_host=pilot.MOCK_HOST)
+                    pilot.inspect(app, "25.1", self.host, study_host=pilot.MOCK_HOST)
 
     def test_voice_imports_require_engine_and_decoded_analyzer_and_transcriber(self):
         imports = b"_OBJC_CLASS_$_AVAudioEngine\n_$s6Speech0A8AnalyzerCMa\n_$s6Speech0A11TranscriberCMa"
@@ -230,16 +230,16 @@ class TextPilotDistributionTests(unittest.TestCase):
         flow = (root / ".github/workflows/ios-text-pilot-internal.yml").read_text(encoding="utf-8")
         before, internal = flow.split("  internal:\n")
         self.assertNotIn("secrets.", before)
-        self.assertIn('INTEGRATION_PILOT: "24.1"', before)
+        self.assertIn('INTEGRATION_PILOT: "25.1"', before)
         self.assertIn("integrated-study.test.mjs", before)
         self.assertNotIn("VOICE_PILOT:", before)
         self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_231", flow)
-        self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_241", before)
+        self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_251", before)
         self.assertIn("environment: ios-testflight", internal)
         self.assertIn("needs: verify", internal)
         self.assertEqual(internal.count("node scripts/offline-owner.mjs"), 2)
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", internal)), {
-            "IOS_TERRA_PILOT_CONFIG", "IOS_INTEGRATION_PREVIEW_HOST_241", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
+            "IOS_TERRA_PILOT_CONFIG", "IOS_INTEGRATION_PREVIEW_HOST_251", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
             "IOS_SIGNING_CERTIFICATE_PASSWORD", "ASC_PRIVATE_KEY_BASE64", "ASC_KEY_ID", "ASC_ISSUER_ID",
         })
         self.assertNotIn("upload-artifact", flow)

@@ -801,17 +801,17 @@
     [/^地下道/u, ["dì", "xià", "dào"]], [/^地下通道/u, ["dì", "xià", "tōng", "dào"]]
   ];
 
-  const vacantPlace = /(?:第[一二三四五六七八九十]{1,3}层|座位)$/u;
+  const vacancy = /(?:第[一二三四五六七八九十]{1,3}[层層]|座位)[还還]?空[着著](?:[哦呢吧吗嗎啊]|的[话話])?$/u;
 
   function pronunciation(han, before, after, matchesFromPrevious) {
     if (/[屉屜]/u.test(han) && before.endsWith("抽") && matchesFromPrevious("chōu", "tì")) return "ti";
     if (han === "不" && /[对對]$/u.test(before) && after.startsWith("起") &&
         matchesFromPrevious("duì", "bù", "qǐ")) return "bu";
-    if (han === "空" && vacantPlace.test(before.replace(/还$/u, "")) && /^着[哦呢吧吗啊]?$/u.test(after)) return "kòng";
-    if (han === "着" && before.endsWith("空") && /^[哦呢吧吗啊]?$/u.test(after)) return "zhe";
+    if (han === "空" && /^[着著]/u.test(after) && vacancy.test(before + han + after)) return "kòng";
+    if (/[着著]/u.test(han) && before.endsWith("空") && vacancy.test(before + han + after)) return "zhe";
     if (/[还還]/u.test(han) && /已[经經]$/u.test(before) && /^了(?:[吗嗎吧]?|没有|沒有)$/u.test(after)) return "huán";
     if (/[还還]/u.test(han)) {
-      if (vacantPlace.test(before) && /^空着[哦呢吧吗啊]?$/u.test(after)) return "hái";
+      if (after.startsWith("空") && vacancy.test(before + han + after)) return "hái";
       if (/[把将](?:借[来到]?的\p{Script=Han}{0,2})?(?:雨?伞|书|钥匙|门卡|房卡|外套)$/u.test(before) &&
           /^[给到](?:前台|接待处)[哦吧吗啊了]?$/u.test(after)) return "huán";
       if (/(?:外套|雨[伞傘]|[书書]|[钥鑰]匙|[门門]卡|房卡|卡片)$/u.test(before) &&

@@ -20,8 +20,8 @@ APP = "PhrabitTextPilot"
 VOICE_BUILD = "16.1"
 DAILY_BUILD = "22.1"
 INTEGRATION_BUILD = "23.1"
-STUDY_BUILD = "24.1"
-STUDY_HOST_SHA256 = "2282ad778209bab9e75bf1b5c2d1eb3951ac0e71c176a2867f6d7deea54af0b6"
+STUDY_BUILD = "25.1"
+STUDY_HOST_SHA256 = "9c5c91bd0aa6e1f5a6de2033c67ba204f0442c373e8cc071ad4baf4a905ed2fc"
 STUDY_API_SHA256 = "efc5186cdd454462ef30af1023d9351f18efce86cc6b13a9ddd2a1a90394dc52"
 MOCK_API = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
 INTEGRATION_HOST_SHA256 = "7456dc3c58108b80d8c3f1f42c9222201e1d6c9f86d790ab7272a7991d6021f0"
@@ -45,7 +45,7 @@ def context(env, stage):
     version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
     if int(number) >= 14:
         require(version == STUDY_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
-                and "IOS_INTEGRATION_PREVIEW_HOST_231" not in env, "study build not approved")
+                and not {"IOS_INTEGRATION_PREVIEW_HOST_231", "IOS_INTEGRATION_PREVIEW_HOST_241"}.intersection(env), "study build not approved")
     elif env.get("INTEGRATION_PILOT") or int(number) >= 13:
         require(version == INTEGRATION_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT"),
                 "integration build not approved")
@@ -258,7 +258,7 @@ def main(stage):
             team = take("APPLE_TEAM_ID")
             config = configuration(take("IOS_TERRA_PILOT_CONFIG"), take("CONFIG_DIGEST"))
             if version == STUDY_BUILD:
-                config["study_host"] = take("IOS_INTEGRATION_PREVIEW_HOST_241")
+                config["study_host"] = take("IOS_INTEGRATION_PREVIEW_HOST_251")
                 study_digest(config["host"], config["study_host"], signed=True)
             if version == INTEGRATION_BUILD:
                 config["host"] = take("IOS_INTEGRATION_PREVIEW_HOST_231")

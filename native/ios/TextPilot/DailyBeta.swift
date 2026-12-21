@@ -52,7 +52,7 @@ final class DailyConnection: DailyTransport {
 
     private var connected: Bool {
         #if PHRABIT_INTEGRATED_STUDY
-        let buildAllowed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "24.1"
+        let buildAllowed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "25.1"
         #else
         let buildAllowed = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "22.1"
         #endif

@@ -29,10 +29,10 @@ digest="$(printf '%s' "$host" | shasum -a 256 | cut -d ' ' -f1)"
 xcodebuild -project PhrabitTextPilot.xcodeproj -scheme PhrabitTextPilot -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PROVISIONING_PROFILE_SPECIFIER= \
-    CURRENT_PROJECT_VERSION=24.1 INTEGRATION_PREVIEW_HOST="$host" STUDY_HOST_DIGEST="$digest" \
+    CURRENT_PROJECT_VERSION=25.1 INTEGRATION_PREVIEW_HOST="$host" STUDY_HOST_DIGEST="$digest" \
     PILOT_PREVIEW_HOST=phrabit-text-pilot-synthetic-renponpons-projects.vercel.app build
 app="$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"
-test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "24.1"
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "25.1"
 test "$(plutil -extract StudyHostDigest raw "$app/Info.plist")" = "$digest"
 test "$(plutil -extract PhrabitIntegrationHost raw "$app/Info.plist")" = "$host"
 test ! -e "$app/embedded.mobileprovision"

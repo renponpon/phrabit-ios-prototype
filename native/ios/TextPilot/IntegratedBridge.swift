@@ -38,7 +38,7 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     private static let gesture = """
     document.addEventListener('click', event => {
-      if (document.documentElement.dataset.phrabitStudy !== "24.1") return;
+      if (document.documentElement.dataset.phrabitStudy !== "25.1") return;
       if (!event.isTrusted || document.visibilityState !== 'visible') return;
       const button = event.target.closest('button:enabled');
       if (!button || button.closest('[inert]')) return;

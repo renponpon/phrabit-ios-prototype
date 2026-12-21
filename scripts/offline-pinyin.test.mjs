@@ -118,6 +118,19 @@ test("unseen vacancies and returns use nearby words, not the Japanese input", ()
     "wǒ hái méi bǎ yào shi huán dào qián tái");
 });
 
+test("conditional vacancies keep the reading aligned and confined to their clause", () => {
+  const target = "如果有靠窗的座位空着的话，可以告诉我吗？";
+  const raw = "rú guǒ yǒu kào chuāng de zuò wèi kōng zháo de huà， kě yǐ gào sù wǒ ma？";
+  const expected = raw.replace("kōng zháo", "kòng zhe");
+  assert.equal(read(target, raw), expected);
+  assert.equal(read(target, expected), expected);
+  assert.equal(read("座位還空著的話", "zuò wèi huán kōng zhù de huà"), "zuò wèi hái kòng zhe de huà");
+  assert.equal(read("座位还空着的话", "zuò wèi huán kōng zháo de huà"), "zuò wèi hái kòng zhe de huà");
+  assert.equal(read(target, raw.replace("zháo ", "")), null);
+  assert.equal(read("座位，空着的话", "zuò wèi， kōng zhe de huà"), null);
+  assert.equal(read("座位空着手", "zuò wèi kōng zhe shǒu"), null);
+});
+
 test("adverbial 还 stays hái and uncertain clauses cannot borrow a nearby reading", () => {
   assert.equal(read("他还在前台", "tā huán zài qián tái"), "tā hái zài qián tái");
   assert.equal(read("她还给我买了伞", "tā huán gěi wǒ mǎi le sǎn"), "tā hái gěi wǒ mǎi le sǎn");
