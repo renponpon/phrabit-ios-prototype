@@ -20,6 +20,10 @@ APP = "PhrabitTextPilot"
 VOICE_BUILD = "16.1"
 DAILY_BUILD = "22.1"
 INTEGRATION_BUILD = "23.1"
+STUDY_BUILD = "24.1"
+STUDY_HOST_SHA256 = "2282ad778209bab9e75bf1b5c2d1eb3951ac0e71c176a2867f6d7deea54af0b6"
+STUDY_API_SHA256 = "efc5186cdd454462ef30af1023d9351f18efce86cc6b13a9ddd2a1a90394dc52"
+MOCK_API = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
 INTEGRATION_HOST_SHA256 = "7456dc3c58108b80d8c3f1f42c9222201e1d6c9f86d790ab7272a7991d6021f0"
 MOCK_HOST = "phrabit-integration-preview-synthetic-renponpons-projects.vercel.app"
 FIRST_UPLOAD_RUN = 2
@@ -39,7 +43,10 @@ def context(env, stage):
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
     version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
-    if env.get("INTEGRATION_PILOT") or int(number) >= 13:
+    if int(number) >= 14:
+        require(version == STUDY_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
+                and "IOS_INTEGRATION_PREVIEW_HOST_231" not in env, "study build not approved")
+    elif env.get("INTEGRATION_PILOT") or int(number) >= 13:
         require(version == INTEGRATION_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT"),
                 "integration build not approved")
     elif env.get("VOICE_PILOT") or int(number) >= 5:
@@ -62,11 +69,26 @@ def require_integration_host(host):
             and hashlib.sha256(host.encode()).hexdigest() == INTEGRATION_HOST_SHA256, "integration host")
 
 
-def check_info(info, version, host):
+def study_digest(host, study_host, *, signed=False):
+    require(isinstance(study_host, str) and isinstance(host, str), "missing study hosts")
+    digest = hashlib.sha256(study_host.encode()).hexdigest()
+    if signed or (host, study_host) != (MOCK_API, MOCK_HOST):
+        require(re.fullmatch(HOST, host) and hashlib.sha256(host.encode()).hexdigest() == STUDY_API_SHA256
+                and re.fullmatch(r"phrabit-integration-preview-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app", study_host)
+                and digest == STUDY_HOST_SHA256, "study host mismatch")
+    return digest
+
+
+def check_info(info, version, host, study_host=None):
     require(info["CFBundleIdentifier"] == BUNDLE == "com.phrabit.accounts" and
             info["CFBundleExecutable"] == APP and info["UIDeviceFamily"] == [1], "pilot app")
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
-    if version == INTEGRATION_BUILD:
+    if version == STUDY_BUILD:
+        digest = study_digest(host, study_host)
+        require(info.get("PhrabitIntegrationHost") == study_host and info.get("PhrabitTextPilotHost") == host
+                and info.get("StudyHostDigest") == digest and info.get("CFBundleDisplayName") == "Phrabit β",
+                "study preview only")
+    elif version == INTEGRATION_BUILD:
         require(info.get("PhrabitIntegrationHost") == host and info.get("PhrabitTextPilotHost") == "invalid.example"
                 and info.get("MinimumOSVersion") == "27.0" and info.get("CFBundleDisplayName") == "Phrabit β",
                 "sample preview only")
@@ -76,12 +98,16 @@ def check_info(info, version, host):
         require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host)
                 and not info.get("PhrabitIntegrationHost"), "preview host")
     blocked = BLOCKED_KEYS
-    if version in (VOICE_BUILD, DAILY_BUILD):
+    if version in (VOICE_BUILD, DAILY_BUILD, STUDY_BUILD):
         require(info.get("MinimumOSVersion") == "27.0" and
                 all(isinstance(info.get(key), str) and "端末内" in info[key] for key in MIC_KEYS) and
                 "14.8秒" in info["NSMicrophoneUsageDescription"] and
                 "OpenAI" in info["NSMicrophoneUsageDescription"], "voice disclosure")
         blocked = BLOCKED_KEYS - MIC_KEYS
+    if version == STUDY_BUILD:
+        require("音声は保存・送信しません" in info["NSMicrophoneUsageDescription"] and
+                "解説付きの追加操作で日本語と訳文" in info["NSMicrophoneUsageDescription"] and
+                "途中の認識結果は送りません" in info["NSSpeechRecognitionUsageDescription"], "study disclosure")
     if version == DAILY_BUILD:
         require("音声は保存・送信しません" in info["NSMicrophoneUsageDescription"] and
                 "確認した日本語だけ" in info["NSMicrophoneUsageDescription"], "daily disclosure")
@@ -111,8 +137,8 @@ def verify_voice_symbols(executable):
     require(b"SFSpeechRecognizer" not in symbols and b"AVAudioRecorder" not in symbols, "voice isolation")
 
 
-def inspect(app, version, host, team=None, certificate=None):
-    check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host)
+def inspect(app, version, host, team=None, certificate=None, study_host=None):
+    check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host, study_host)
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
     binary = (app / APP).read_bytes()
     if version == INTEGRATION_BUILD:
@@ -129,9 +155,14 @@ def inspect(app, version, host, team=None, certificate=None):
                 "pilot components")
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
             b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
-    if version in (VOICE_BUILD, DAILY_BUILD):
+    if version == STUDY_BUILD:
+        study_digest(host, study_host, signed=team is not None)
+        require(all(marker in binary for marker in (b"phrabit:iphone-open", b"phrabitChosen",
+                b"phrabit:study-status", b"studyTarget", b"phrabit:study-interrupted"))
+                and b"/simulation.js" not in binary, "integrated study bridge")
+    if version in (VOICE_BUILD, DAILY_BUILD, STUDY_BUILD):
         verify_voice_symbols(app / APP)
-    if version == DAILY_BUILD:
+    if version in (DAILY_BUILD, STUDY_BUILD):
         require(b"phrabit-daily-zh-v1" in binary and
                 all((app / name).is_file() for name in ("Meaning.js", "Quality.js", "StudyNotes.js", "PrivacyInfo.xcprivacy")),
                 "daily resources")
@@ -148,9 +179,12 @@ def inspect(app, version, host, team=None, certificate=None):
     require(signing_identity(app) == certificate, "certificate")
 
 
-def build_args(temp, version, host):
+def build_args(temp, version, host, study_host=None):
     settings = ["PILOT_PREVIEW_HOST=" + host]
-    if version == INTEGRATION_BUILD:
+    if version == STUDY_BUILD:
+        digest = study_digest(host, study_host)
+        settings.extend(["INTEGRATION_PREVIEW_HOST=" + study_host, "STUDY_HOST_DIGEST=" + digest])
+    elif version == INTEGRATION_BUILD:
         if host != MOCK_HOST:
             require_integration_host(host)
         settings = ["PILOT_PREVIEW_HOST=invalid.example", "INTEGRATION_PREVIEW_HOST=" + host]
@@ -162,12 +196,15 @@ def build_args(temp, version, host):
 def archive(temp, version, config, team, uuid):
     bundle = temp / "pilot.xcarchive"
     host = config["host"]
+    study_host = config.get("study_host")
+    if version == STUDY_BUILD:
+        study_digest(host, study_host, signed=True)
     if version == INTEGRATION_BUILD:
         require_integration_host(host)
-    run(*build_args(temp, version, host), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
+    run(*build_args(temp, version, host, study_host), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
         "CODE_SIGN_IDENTITY=Apple Distribution", "DEVELOPMENT_TEAM=" + team,
         "PROVISIONING_PROFILE_SPECIFIER=" + uuid, "archive", stage="pilot archive")
-    inspect(bundle / "Products/Applications" / (APP + ".app"), version, host, team, config["certificate"])
+    inspect(bundle / "Products/Applications" / (APP + ".app"), version, host, team, config["certificate"], study_host)
     options = export_options(team, uuid)
     require(options["testFlightInternalTestingOnly"] is True and options["destination"] == "export" and
             options["provisioningProfiles"] == {BUNDLE: uuid}, "internal only")
@@ -182,7 +219,7 @@ def archive(temp, version, config, team, uuid):
     run("ditto", "-x", "-k", packages[0], extracted, stage="inspection")
     apps = list((extracted / "Payload").glob("*.app"))
     require(len(apps) == 1 and apps[0].name == APP + ".app", "single pilot")
-    inspect(apps[0], version, host, team, config["certificate"])
+    inspect(apps[0], version, host, team, config["certificate"], study_host)
     return packages[0]
 
 
@@ -205,20 +242,24 @@ def main(stage):
         return
     if stage in ("verify", "project"):
         spec = {VOICE_BUILD: "voice.yml", DAILY_BUILD: "daily.yml",
-                INTEGRATION_BUILD: "integration.yml"}.get(version, "project.yml")
+                INTEGRATION_BUILD: "integration.yml", STUDY_BUILD: "study.yml"}.get(version, "project.yml")
         run("xcodegen", "generate", "--spec", PILOT / spec, "--project", PILOT, stage="pilot project")
     if stage == "project":
         return
     with tempfile.TemporaryDirectory(dir=runner) as folder:
         temp = Path(folder)
         if stage == "verify":
-            host = MOCK_HOST if version == INTEGRATION_BUILD else "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
-            run(*build_args(temp, version, host), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+            host = MOCK_HOST if version == INTEGRATION_BUILD else MOCK_API
+            study_host = MOCK_HOST if version == STUDY_BUILD else None
+            run(*build_args(temp, version, host, study_host), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
                 "PROVISIONING_PROFILE_SPECIFIER=", "build", stage="unsigned pilot")
-            inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, host)
+            inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, host, study_host=study_host)
         elif stage == "sign":
             team = take("APPLE_TEAM_ID")
             config = configuration(take("IOS_TERRA_PILOT_CONFIG"), take("CONFIG_DIGEST"))
+            if version == STUDY_BUILD:
+                config["study_host"] = take("IOS_INTEGRATION_PREVIEW_HOST_241")
+                study_digest(config["host"], config["study_host"], signed=True)
             if version == INTEGRATION_BUILD:
                 config["host"] = take("IOS_INTEGRATION_PREVIEW_HOST_231")
                 require_integration_host(config["host"])
