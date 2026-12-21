@@ -47,7 +47,7 @@ test("integration is opt-in at build time and never attaches a live service", ()
     assert.match(swift, /let request = TrialLaunch\.take\(\)/);
     assert.match(swift, /request\.duration\(to: \.now\) < \.seconds\(5\)/);
     assert.match(swift, /websiteDataStore = \.nonPersistent\(\)/);
-    assert.match(swift, /WKPermissionDecision \{ \.deny \}/);
+    assert.match(swift, /decideMediaCapturePermissionsFor origin: WKSecurityOrigin,\s+initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType\) async -> WKPermissionDecision \{ \.deny \}/);
     assert.doesNotMatch(swift, /TrialSession\(|IntegratedSession\(|TrialSpeech\(|IntegratedBridge\(|DailyConnection\(|URLSession|UserDefaults|\.click\(|\.submit\(/);
 });
 
