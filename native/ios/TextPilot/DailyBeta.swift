@@ -161,7 +161,11 @@ struct DailyConnectionView: View {
 @main
 struct DailyBetaApp: App {
     var body: some Scene {
+        #if PHRABIT_INTEGRATION_PREVIEW
+        WindowGroup { IntegratedPreviewScreen().preferredColorScheme(.dark) }
+        #else
         WindowGroup { TrialScreen().preferredColorScheme(.dark) }
+        #endif
     }
 }
 #endif

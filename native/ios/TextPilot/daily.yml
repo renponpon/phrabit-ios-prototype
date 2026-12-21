@@ -14,6 +14,7 @@ targets:
       - DailyBeta.swift
       - IntegratedSession.swift
       - IntegratedBridge.swift
+      - IntegratedPreview.swift
       - ../OfflineLab/LabCore.swift
       - ../OfflineLab/LabQuality.swift
       - ../OfflineLab/LabModel.swift
@@ -57,6 +58,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"
+        PhrabitIntegrationHost: "$(INTEGRATION_PREVIEW_HOST)"
         NSMicrophoneUsageDescription: 最長14.8秒の音声を端末内で文字にします。音声は保存・送信しません。オンライン翻訳を選んで送信すると、確認した日本語だけをOpenAIに送ります。
         NSSpeechRecognitionUsageDescription: 端末内だけで日本語の音声を認識します。途中の認識結果は送りません。
         UILaunchScreen: {}
