@@ -19,6 +19,9 @@ WORKFLOW = REPO + "/.github/workflows/ios-text-pilot-internal.yml@refs/heads/mai
 APP = "PhrabitTextPilot"
 VOICE_BUILD = "16.1"
 DAILY_BUILD = "22.1"
+INTEGRATION_BUILD = "23.1"
+INTEGRATION_HOST_SHA256 = "7456dc3c58108b80d8c3f1f42c9222201e1d6c9f86d790ab7272a7991d6021f0"
+MOCK_HOST = "phrabit-integration-preview-synthetic-renponpons-projects.vercel.app"
 FIRST_UPLOAD_RUN = 2
 HOST = r"phrabit-text-pilot-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app"
 
@@ -36,7 +39,10 @@ def context(env, stage):
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
     version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
-    if env.get("VOICE_PILOT") or int(number) >= 5:
+    if env.get("INTEGRATION_PILOT") or int(number) >= 13:
+        require(version == INTEGRATION_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT"),
+                "integration build not approved")
+    elif env.get("VOICE_PILOT") or int(number) >= 5:
         require(version in (VOICE_BUILD, DAILY_BUILD) and version == env.get("VOICE_PILOT"), "voice build not approved")
     return version
 
@@ -51,11 +57,24 @@ def configuration(encoded, digest):
     return value
 
 
+def require_integration_host(host):
+    require(re.fullmatch(r"phrabit-integration-preview-[a-z0-9]{6,16}-renponpons-projects\.vercel\.app", host)
+            and hashlib.sha256(host.encode()).hexdigest() == INTEGRATION_HOST_SHA256, "integration host")
+
+
 def check_info(info, version, host):
     require(info["CFBundleIdentifier"] == BUNDLE == "com.phrabit.accounts" and
             info["CFBundleExecutable"] == APP and info["UIDeviceFamily"] == [1], "pilot app")
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
-    require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host), "preview host")
+    if version == INTEGRATION_BUILD:
+        require(info.get("PhrabitIntegrationHost") == host and info.get("PhrabitTextPilotHost") == "invalid.example"
+                and info.get("MinimumOSVersion") == "27.0" and info.get("CFBundleDisplayName") == "Phrabit β",
+                "sample preview only")
+        if host != MOCK_HOST:
+            require_integration_host(host)
+    else:
+        require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host)
+                and not info.get("PhrabitIntegrationHost"), "preview host")
     blocked = BLOCKED_KEYS
     if version in (VOICE_BUILD, DAILY_BUILD):
         require(info.get("MinimumOSVersion") == "27.0" and
@@ -96,8 +115,18 @@ def inspect(app, version, host, team=None, certificate=None):
     check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host)
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
     binary = (app / APP).read_bytes()
-    require(all(item in binary for item in (b"WKWebView", b"DCAppAttestService", b"/api/beta/translate")),
-            "pilot components")
+    if version == INTEGRATION_BUILD:
+        if team is not None:
+            require_integration_host(host)
+        require(all(item in binary for item in (b"WKWebView", b"phrabit:iphone-open", b"/simulation.js",
+                                                 INTEGRATION_HOST_SHA256.encode())), "integration components")
+        require(not any(item in binary for item in (b"AVAudioEngine", b"SpeechAnalyzer", b"SpeechTranscriber",
+                b"DCAppAttestService", b"/api/beta/", b"phrabit-daily-zh-v1", b"cards-v1.json",
+                b"TranslationSession", b"TrialDeviceConnection")), "sample isolation")
+        require((app / "PrivacyInfo.xcprivacy").is_file() and not any(app.rglob("*.js")), "sample resources")
+    else:
+        require(all(item in binary for item in (b"WKWebView", b"DCAppAttestService", b"/api/beta/translate")),
+                "pilot components")
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
             b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
     if version in (VOICE_BUILD, DAILY_BUILD):
@@ -120,14 +149,21 @@ def inspect(app, version, host, team=None, certificate=None):
 
 
 def build_args(temp, version, host):
+    settings = ["PILOT_PREVIEW_HOST=" + host]
+    if version == INTEGRATION_BUILD:
+        if host != MOCK_HOST:
+            require_integration_host(host)
+        settings = ["PILOT_PREVIEW_HOST=invalid.example", "INTEGRATION_PREVIEW_HOST=" + host]
     return ["xcodebuild", "-project", PILOT / (APP + ".xcodeproj"), "-scheme", APP, "-configuration", "Release",
             "-destination", "generic/platform=iOS", "-derivedDataPath", temp / "derived",
-            "PILOT_PREVIEW_HOST=" + host, "CURRENT_PROJECT_VERSION=" + version]
+            *settings, "CURRENT_PROJECT_VERSION=" + version]
 
 
 def archive(temp, version, config, team, uuid):
     bundle = temp / "pilot.xcarchive"
     host = config["host"]
+    if version == INTEGRATION_BUILD:
+        require_integration_host(host)
     run(*build_args(temp, version, host), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
         "CODE_SIGN_IDENTITY=Apple Distribution", "DEVELOPMENT_TEAM=" + team,
         "PROVISIONING_PROFILE_SPECIFIER=" + uuid, "archive", stage="pilot archive")
@@ -168,20 +204,24 @@ def main(stage):
         upload(package)
         return
     if stage in ("verify", "project"):
-        spec = {VOICE_BUILD: "voice.yml", DAILY_BUILD: "daily.yml"}.get(version, "project.yml")
+        spec = {VOICE_BUILD: "voice.yml", DAILY_BUILD: "daily.yml",
+                INTEGRATION_BUILD: "integration.yml"}.get(version, "project.yml")
         run("xcodegen", "generate", "--spec", PILOT / spec, "--project", PILOT, stage="pilot project")
     if stage == "project":
         return
     with tempfile.TemporaryDirectory(dir=runner) as folder:
         temp = Path(folder)
         if stage == "verify":
-            host = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
+            host = MOCK_HOST if version == INTEGRATION_BUILD else "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
             run(*build_args(temp, version, host), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
                 "PROVISIONING_PROFILE_SPECIFIER=", "build", stage="unsigned pilot")
             inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, host)
         elif stage == "sign":
             team = take("APPLE_TEAM_ID")
             config = configuration(take("IOS_TERRA_PILOT_CONFIG"), take("CONFIG_DIGEST"))
+            if version == INTEGRATION_BUILD:
+                config["host"] = take("IOS_INTEGRATION_PREVIEW_HOST_231")
+                require_integration_host(config["host"])
             os.environ["IOS_ACCOUNTS_PROFILE_BASE64"] = config["profile"]
             sign_pilot_package(temp, package, team, lambda uuid: archive(temp, version, config, team, uuid),
                                verify_profile=lambda profile, owner: validate_profile(profile, owner, config["certificate"]))

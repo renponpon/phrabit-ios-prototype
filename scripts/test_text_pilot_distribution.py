@@ -2,8 +2,10 @@ import base64
 import hashlib
 import json
 import os
+import plistlib
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -109,6 +111,52 @@ class TextPilotDistributionTests(unittest.TestCase):
             with self.assertRaises(PilotError):
                 pilot.check_info({**info, key: "unexpected"}, "16.1", self.host)
 
+    def test_sample_only_context_and_host_pin(self):
+        sample = dict(self.env, GITHUB_RUN_NUMBER="13", INTEGRATION_PILOT="23.1")
+        for stage in ("verify", "project", "sign", "upload", "clean"):
+            self.assertEqual(pilot.context(sample, stage), "23.1")
+        for override in ({"GITHUB_RUN_NUMBER": "12"}, {"GITHUB_RUN_NUMBER": "14"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                         {"VOICE_PILOT": "22.1"}, {"INTEGRATION_PILOT": ""}, {"INTEGRATION_PILOT": "42.1"}):
+            with self.assertRaises(PilotError):
+                pilot.context({**sample, **override}, "sign")
+        self.assertIn(pilot.INTEGRATION_HOST_SHA256, (pilot.PILOT / "IntegratedPreview.swift").read_text(encoding="utf-8"))
+        candidate = pilot.MOCK_HOST.replace("synthetic", "another")
+        for host in (self.host, pilot.MOCK_HOST, candidate, candidate + "/", "phrabit.com"):
+            with self.assertRaises(PilotError):
+                pilot.require_integration_host(host)
+        with patch.object(pilot, "INTEGRATION_HOST_SHA256", hashlib.sha256(candidate.encode()).hexdigest()):
+            settings = pilot.build_args(Path("fixture"), "23.1", candidate)
+            self.assertIn("PILOT_PREVIEW_HOST=invalid.example", settings)
+            self.assertIn("INTEGRATION_PREVIEW_HOST=" + candidate, settings)
+            with self.assertRaises(PilotError):
+                pilot.build_args(Path("fixture"), "23.1", self.host)
+
+    def test_integration_package_has_no_recording_translation_or_saved_data_access(self):
+        info = dict(CFBundleIdentifier="com.phrabit.accounts", CFBundleExecutable=pilot.APP,
+                    CFBundleVersion="23.1", CFBundleShortVersionString="0.1.0", UIDeviceFamily=[1],
+                    PhrabitTextPilotHost="invalid.example", PhrabitIntegrationHost=pilot.MOCK_HOST,
+                    MinimumOSVersion="27.0", CFBundleDisplayName="Phrabit β")
+        for key, value in (("PhrabitTextPilotHost", self.host), ("PhrabitIntegrationHost", self.host),
+                           ("NSMicrophoneUsageDescription", "audio"), ("NSSpeechRecognitionUsageDescription", "speech"),
+                           ("NSCameraUsageDescription", "camera"), ("UIBackgroundModes", ["audio"]),
+                           ("CFBundleIdentifier", "com.phrabit.app"), ("CFBundleVersion", "42.1")):
+            with self.assertRaises(PilotError):
+                pilot.check_info({**info, key: value}, "23.1", pilot.MOCK_HOST)
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / "Info.plist").write_bytes(plistlib.dumps(info))
+            (app / "PrivacyInfo.xcprivacy").touch()
+            binary = b"WKWebView phrabit:iphone-open /simulation.js " + pilot.INTEGRATION_HOST_SHA256.encode()
+            (app / pilot.APP).write_bytes(binary)
+            pilot.inspect(app, "23.1", pilot.MOCK_HOST)
+            with self.assertRaisesRegex(PilotError, "integration host"):
+                pilot.inspect(app, "23.1", pilot.MOCK_HOST, "T123456789")
+            for marker in (b"AVAudioEngine", b"SpeechAnalyzer", b"/api/beta/translate", b"cards-v1.json",
+                           b"TranslationSession", b"api.openai.com", b"DCAppAttestService"):
+                (app / pilot.APP).write_bytes(binary + marker)
+                with self.assertRaises(PilotError):
+                    pilot.inspect(app, "23.1", pilot.MOCK_HOST)
+
     def test_voice_imports_require_engine_and_decoded_analyzer_and_transcriber(self):
         imports = b"_OBJC_CLASS_$_AVAudioEngine\n_$s6Speech0A8AnalyzerCMa\n_$s6Speech0A11TranscriberCMa"
         decoded = b"AVAudioEngine\nSpeech.SpeechAnalyzer\nSpeech.SpeechTranscriber"
@@ -128,11 +176,14 @@ class TextPilotDistributionTests(unittest.TestCase):
         flow = (root / ".github/workflows/ios-text-pilot-internal.yml").read_text(encoding="utf-8")
         before, internal = flow.split("  internal:\n")
         self.assertNotIn("secrets.", before)
+        self.assertIn('INTEGRATION_PILOT: "23.1"', before)
+        self.assertNotIn("VOICE_PILOT:", before)
+        self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_231", before)
         self.assertIn("environment: ios-testflight", internal)
         self.assertIn("needs: verify", internal)
         self.assertEqual(internal.count("node scripts/offline-owner.mjs"), 2)
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", internal)), {
-            "IOS_TERRA_PILOT_CONFIG", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
+            "IOS_TERRA_PILOT_CONFIG", "IOS_INTEGRATION_PREVIEW_HOST_231", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
             "IOS_SIGNING_CERTIFICATE_PASSWORD", "ASC_PRIVATE_KEY_BASE64", "ASC_KEY_ID", "ASC_ISSUER_ID",
         })
         self.assertNotIn("upload-artifact", flow)

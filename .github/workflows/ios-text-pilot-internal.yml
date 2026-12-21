@@ -17,14 +17,14 @@ on:
       config_digest:
         type: string
         required: true
-        description: Digest of the approved profile and preview configuration
+        description: Digest of the approved signing profile package
 permissions:
   contents: read
 concurrency:
   group: ios-accounts-only
   cancel-in-progress: false
 env:
-  VOICE_PILOT: "22.1"
+  INTEGRATION_PILOT: "23.1"
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   REVIEWED_SHA: ${{ inputs.expected_commit }}
   OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
@@ -38,7 +38,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify voice pilot, mock translation, reauthentication and distribution boundaries
+      - name: Verify sample-only integration, isolated shortcut and distribution boundaries
         run: |
           set -euo pipefail
           node --test scripts/text-pilot.test.mjs scripts/offline-owner.test.mjs scripts/offline-beta.test.mjs scripts/daily-startup.test.mjs scripts/offline-pinyin.test.mjs
@@ -65,7 +65,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Prepare only the voice pilot
+      - name: Prepare only the integrated sample app
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
@@ -81,6 +81,7 @@ jobs:
         env:
           CONFIG_DIGEST: ${{ inputs.config_digest }}
           IOS_TERRA_PILOT_CONFIG: ${{ secrets.IOS_TERRA_PILOT_CONFIG }}
+          IOS_INTEGRATION_PREVIEW_HOST_231: ${{ secrets.IOS_INTEGRATION_PREVIEW_HOST_231 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}

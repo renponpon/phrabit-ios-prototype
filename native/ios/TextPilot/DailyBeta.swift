@@ -1,4 +1,4 @@
-#if PHRABIT_DAILY_BETA
+#if PHRABIT_DAILY_BETA && !PHRABIT_INTEGRATION_PREVIEW
 import Foundation
 
 enum DailyInput {
@@ -157,6 +157,11 @@ struct DailyConnectionView: View {
         .onDisappear { if !attached { browser.close() } }
     }
 }
+#endif
+#endif
+
+#if os(iOS) && (PHRABIT_DAILY_BETA || PHRABIT_INTEGRATION_PREVIEW)
+import SwiftUI
 
 @main
 struct DailyBetaApp: App {
@@ -168,5 +173,4 @@ struct DailyBetaApp: App {
         #endif
     }
 }
-#endif
 #endif

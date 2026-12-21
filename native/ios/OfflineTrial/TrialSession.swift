@@ -1,4 +1,5 @@
 import Foundation
+#if !PHRABIT_INTEGRATION_PREVIEW
 #if os(macOS) || PHRABIT_TEXT_PILOT
 import CryptoKit
 #endif
@@ -340,7 +341,9 @@ final class TrialVerifiedTextService: TrialTextService {
 
 #endif
 
-#if !PHRABIT_TEXT_PILOT || PHRABIT_DAILY_BETA
+#endif
+
+#if !PHRABIT_TEXT_PILOT || PHRABIT_DAILY_BETA || PHRABIT_INTEGRATION_PREVIEW
 @MainActor
 enum TrialLaunch {
     static let optIn = "OfflineTrial.allowQuickCapture"
@@ -360,7 +363,9 @@ enum TrialLaunch {
         return pending
     }
 }
+#endif
 
+#if (!PHRABIT_TEXT_PILOT || PHRABIT_DAILY_BETA) && !PHRABIT_INTEGRATION_PREVIEW
 enum TrialTab: String, CaseIterable {
     case home = "翻訳", practice = "ドリル", library = "保存"
 

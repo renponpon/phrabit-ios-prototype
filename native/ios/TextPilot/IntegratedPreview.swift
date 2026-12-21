@@ -260,7 +260,7 @@ struct IntegratedPreviewScreen: View {
             .frame(minHeight: 44)
             IntegratedPreviewPage(browser: browser)
         }
-        .overlay { if scene != .active { Color.ink.ignoresSafeArea() } }
+        .overlay { if scene != .active { Color.black.ignoresSafeArea() } }
         .onChange(of: scene, initial: true) { _, state in browser.scene(state) }
         .onReceive(NotificationCenter.default.publisher(for: TrialLaunch.notification)) { _ in browser.receiveShortcut() }
         .onDisappear { browser.close() }

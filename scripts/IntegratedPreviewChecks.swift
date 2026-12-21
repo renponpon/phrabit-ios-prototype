@@ -2,7 +2,14 @@ import Foundation
 
 @main
 enum IntegratedPreviewChecks {
+    @MainActor
     static func main() {
+        TrialLaunch.enqueue()
+        precondition(TrialLaunch.take() != nil)
+        precondition(TrialLaunch.take() == nil)
+        TrialLaunch.enqueue()
+        TrialLaunch.clear()
+        precondition(TrialLaunch.take() == nil)
         let host = "phrabit-integration-preview-synthetic-renponpons-projects.vercel.app"
         let root = URL(string: "https://" + host + "/")!
         precondition(IntegratedPreviewRoute.destination(host: host, bundle: "com.phrabit.accounts", version: "23.1") == nil)
