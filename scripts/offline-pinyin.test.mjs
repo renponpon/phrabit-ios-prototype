@@ -8,6 +8,36 @@ const rules = moduleFrom("OfflineTrial/Meaning")(moduleFrom("OfflineLab/Quality"
 const review = (target, raw, source = "確認") => JSON.parse(rules.review(source, "zh", target, raw));
 const read = (target, raw) => review(target, raw).reading.text;
 
+test("spoken negatives change only in aligned fourth-tone contexts, never the meaning", () => {
+  const source = "今日は遠慮しておくけど、また誘ってね。";
+  const target = "今天我就不去了，不过下次再邀请我吧。";
+  const raw = "jīn tiān wǒ jiù bù qù le bù guò xià cì zài yāo qǐng wǒ ba";
+  const result = review(target, raw.normalize("NFD"), source);
+  assert.equal(result.topic, null);
+  assert.deepEqual(result.reading, { text: raw.replaceAll("bù", "bú"), changes: 2, uncertain: [] });
+  assert.equal(review(target, result.reading.text, source).reading.changes, 0);
+  assert.equal(read("他不去。", "tā bù qù"), "tā bú qù");
+  assert.equal(read("不會", "bù huì"), "bú huì");
+  assert.equal(read("不去", "bù"), null);
+  for (const [text, sound] of [["不，去", "bù, qù"], ["不去", "bù, qù"], ["不去", "bù qǔ"],
+      ["去不去", "qù bu qù"], ["进不去", "jìn bu qù"], ["他不来", "tā bù lái"],
+      ["不是不是", "bú shì bu shì"], ["不，去", "bù qù"]]) assert.equal(read(text, sound), sound, text);
+});
+
+test("aligned clock digits affect readings only; swapped, partial or ambiguous numbers stay blocked", () => {
+  const source = "3時じゃなくて、4時に集合しよう。";
+  const reading = "bù shì3diǎn, 4diǎn jí hé ba.";
+  const result = review("不是3点，4点集合吧。", reading, source);
+  assert.equal(result.topic, null);
+  assert.equal(result.reading.text, "bú shì sān diǎn, sì diǎn jí hé ba.");
+  assert.equal(review("不是4点，3点集合吧。", "bù shì4diǎn, 3diǎn jí hé ba.", source).topic, "unsafe");
+  assert.equal(read("１２點半", "12diǎn bàn"), "shí èr diǎn bàn");
+  assert.equal(read("23点见", "23diǎn jiàn"), "èr shí sān diǎn jiàn");
+  for (const [text, raw] of [["3点，4点", "4diǎn, 3diǎn"], ["3点", "3fēn"], ["03点", "03diǎn"],
+      ["3.5点", "3.5diǎn"], ["24点", "24diǎn"], ["第3点", "dì3diǎn"], ["3点", "3diǎn a"],
+      ["3点，4点", "3diǎn"], ["3点", "3diǎn 4"], ["3点5分", "3diǎn5fēn"]]) assert.equal(read(text, raw), null, text);
+});
+
 test("Shelf and umbrella translations keep the original wording and align simulated readings", () => {
   const shelf = "あの棚は下から四段目だけ空いています。";
   const tall = "帰る前に借りた高傘をフロントに返して。";

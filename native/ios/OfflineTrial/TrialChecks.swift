@@ -729,6 +729,92 @@ struct TrialChecks {
         precondition(service.requests.count == 4)
     }
 
+    private static func checkStudyFlow(_ directory: URL, _ resources: URL, _ settings: UserDefaults) async throws {
+        let voice = TrialFakeVoice()
+        let translator = TrialFakeTranslator()
+        let session = TrialSession(directory: directory, resources: resources, translator: translator,
+                                   speech: voice, settings: settings)
+        session.scene(.active)
+        session.changeLanguage(.zh)
+        let examples = session.examples()
+        session.selectExample(examples[0])
+        try await eventually { session.deck != nil }
+        session.save()
+        guard let older = session.savedCard else { preconditionFailure("First save failed") }
+        session.selectExample(examples[1])
+        session.save()
+        session.save()
+        guard let selected = session.savedCard else { preconditionFailure("Second save failed") }
+        precondition(older.id != selected.id && session.deck?.cards.count == 2)
+        session.practiceOne(older.id)
+        precondition(session.tab == .home)
+        session.practiceOne(selected.id)
+        precondition(session.tab == .practice && session.practiceCard(at: Date())?.id == selected.id)
+        precondition(!session.grade(older.id, .easy) && session.grade(selected.id, .good))
+        precondition(!session.grade(selected.id, .retry) && session.practiceCard(at: Date()) == nil)
+        let once = try TrialDeck.read(directory: directory)
+        precondition(once.cards.first?.interval == 1 && once.studyDays.count == 1)
+        precondition(once.next(language: "zh", now: Date())?.id == older.id)
+        session.practiceOne(selected.id)
+        precondition(session.extraPractice && !session.grade(selected.id, .easy))
+        precondition(!session.finishExtra(older.id) && session.finishExtra(selected.id))
+        precondition(!session.finishExtra(selected.id) && session.deck == once)
+        session.continuePractice()
+        precondition(session.practiceCard(at: Date())?.id == older.id)
+        session.changeTab(.library)
+        session.remove(selected.id)
+        precondition(session.lastRemoval?.card.id == selected.id && session.deck?.cards.count == 1)
+        session.undoRemoval()
+        session.undoRemoval()
+        let restored = try TrialDeck.read(directory: directory)
+        precondition(restored == once && session.deck == once && session.lastRemoval == nil)
+        session.practiceOne(selected.id)
+        session.changeLanguage(.en)
+        precondition(!session.extraPractice && !session.finishExtra(selected.id))
+        session.changeLanguage(.zh)
+        session.changeTab(.home)
+        precondition(voice.starts == 0 && translator.inputs.isEmpty)
+        let file = directory.appendingPathComponent("cards-v1.json")
+        let valid = try Data(contentsOf: file)
+        try Data("bad".utf8).write(to: file)
+        session.selectExample(examples[2])
+        session.save()
+        precondition(session.deckNeedsReload && !session.isSaved && session.answer?.text == examples[2].text)
+        let corrupt = try Data(contentsOf: file)
+        precondition(corrupt == Data("bad".utf8))
+        try valid.write(to: file)
+        session.reloadDeck()
+        try await eventually { !session.readingDeck }
+        precondition(!session.deckNeedsReload && session.deck == once && !session.isSaved)
+        session.save()
+        precondition(session.isSaved && session.deck?.cards.count == 3)
+        let missing = directory.appendingPathComponent("absent")
+        precondition((try? TrialDeck.read(directory: missing, allowMissing: false)) == nil)
+        precondition(voice.starts == 0 && translator.inputs.isEmpty)
+    }
+
+    private static func checkStudyCalendar(_ rules: TrialRules) throws {
+        let phrase = TrialPhrase(source: "行かない。", language: "zh", text: "我不去。",
+                                 reading: "wǒ bú qù.", note: .empty)
+        let sunday = Date(timeIntervalSince1970: 1797778799)
+        let monday = sunday.addingTimeInterval(1)
+        var deck = TrialDeck()
+        try deck.add(phrase, now: sunday)
+        let card = deck.cards[0]
+        precondition(card.matches("行か") && card.matches("我不") && card.matches("WO BU") && card.matches("buqu"))
+        precondition(!card.matches("wo3") && !card.matches("hello"))
+        deck.grade(card.id, .good, now: sunday)
+        let schedule = deck.cards
+        deck.practiceAgain(card.id, now: monday)
+        deck.practiceAgain(card.id, now: monday)
+        precondition(deck.studyDays.count == 2 && deck.consecutiveDays(at: monday) == 2 && deck.cards == schedule)
+        precondition(deck.week(at: monday) == [true, false, false, false, false, false, false])
+        precondition(deck.consecutiveDays(at: monday.addingTimeInterval(86400)) == 0)
+        let spoken = try rules.review(phrase.source, language: "zh", translation: phrase.text, suppliedReading: "wǒ bù qù.")
+        let saved = try rules.phrase(spoken)
+        precondition(saved.reading == phrase.reading && saved.text == phrase.text)
+    }
+
     static func main() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -757,6 +843,8 @@ struct TrialChecks {
         unsafe.choose(1)
         precondition(unsafe.confirmed && unsafe.text.contains("叫你") && unsafe.reading != nil)
         try checkTravel(rules)
+        try checkStudyCalendar(rules)
+        try await checkStudyFlow(root.appendingPathComponent("Study"), resources, settings)
         #if PHRABIT_DAILY_BETA
         try checkDailyReadings(rules)
         try await checkSpokenInvitation(resources: resources, directory: root.appendingPathComponent("Invitations"), settings: settings)

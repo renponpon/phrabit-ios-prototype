@@ -82,6 +82,6 @@ jobs:
           xcodebuild -project PhrabitTextPilot.xcodeproj -scheme PhrabitTextPilot -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PROVISIONING_PROFILE_SPECIFIER= \
-            CURRENT_PROJECT_VERSION=21.1 PILOT_PREVIEW_HOST=phrabit-text-pilot-synthetic-renponpons-projects.vercel.app build
+            CURRENT_PROJECT_VERSION=22.1 PILOT_PREVIEW_HOST=phrabit-text-pilot-synthetic-renponpons-projects.vercel.app build
           cd ../../..
-          PYTHONPATH=scripts python3 -B -c 'import sys, text_pilot_distribution as pilot; pilot.inspect(pilot.Path(sys.argv[1]), "21.1", "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app")' "$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"
+          PYTHONPATH=scripts python3 -B -c 'import sys, text_pilot_distribution as pilot; pilot.inspect(pilot.Path(sys.argv[1]), "22.1", "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app")' "$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"

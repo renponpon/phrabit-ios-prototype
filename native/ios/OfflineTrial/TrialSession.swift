@@ -403,6 +403,12 @@ struct TrialStartWait: Equatable {
 
 @MainActor
 final class TrialSession: ObservableObject {
+    enum Study {
+        case queue
+        case single(UUID, scheduled: Bool)
+        case finished(UUID, Date)
+    }
+
     enum Phase: String {
         case idle = ""
         case preparing = "言語を準備中…"
@@ -423,6 +429,10 @@ final class TrialSession: ObservableObject {
     @Published private(set) var answer: TrialAnswer?
     @Published private(set) var deck: TrialDeck?
     @Published private(set) var readingDeck = false
+    @Published private(set) var deckNeedsReload = false
+    @Published private(set) var lastRemoval: TrialDeck.Removal?
+    @Published private(set) var study = Study.queue
+    private var hasDeckFile = false
     @Published private(set) var preparation: TranslationSession.Configuration?
     @Published private(set) var message = ""
     @Published private(set) var timing = ""
@@ -656,12 +666,14 @@ final class TrialSession: ObservableObject {
         }
     }
 
-    var isSaved: Bool {
-        guard let answer, answer.confirmed, let deck else { return false }
-        return deck.cards.contains {
+    var savedCard: TrialCard? {
+        guard let answer, answer.confirmed, answer.source == input, answer.language == target.rawValue else { return nil }
+        return deck?.cards.first {
             $0.phrase.source == answer.source && $0.phrase.text == answer.text && $0.phrase.language == answer.language
         }
     }
+
+    var isSaved: Bool { savedCard != nil }
 
     func scene(_ state: ScenePhase) {
         active = state == .active
@@ -677,6 +689,7 @@ final class TrialSession: ObservableObject {
         }
         if state == .background {
             onlineEnabled = false
+            lastRemoval = nil
             if !idle { cancel("画面を離れたため処理を中止しました。") }
             translator.reset()
             TrialLaunch.clear()
@@ -697,19 +710,37 @@ final class TrialSession: ObservableObject {
         guard deck == nil, !readingDeck else { return }
         readingDeck = true
         let folder = directory
+        let allowMissing = !hasDeckFile
         Task { [weak self] in
-            let restored = await Task.detached(priority: .utility) { try? TrialDeck.read(directory: folder) }.value
+            let restored = await Task.detached(priority: .utility) {
+                try? TrialDeck.read(directory: folder, allowMissing: allowMissing)
+            }.value
             guard let self else { return }
             self.deck = restored
+            if let restored, !restored.cards.isEmpty || !restored.studyDays.isEmpty { self.hasDeckFile = true }
+            self.deckNeedsReload = restored == nil
             self.readingDeck = false
             if restored == nil && self.idle && self.message.isEmpty { self.message = TrialIssue.persistence.rawValue }
         }
     }
 
+    func reloadDeck() {
+        guard active, idle, !checkOnly, !readingDeck, deckNeedsReload, tab != .home || answer != nil else { return }
+        study = .queue
+        lastRemoval = nil
+        deck = nil
+        message = ""
+        restoreDeck()
+    }
+
     func handleShortcut() {
         guard !checkOnly, active, let request = TrialLaunch.take(), idle, presented == nil else { return }
         let accepted = ContinuousClock.now
-        if tab != .home { tab = .home }
+        if tab != .home {
+            study = .queue
+            lastRemoval = nil
+            tab = .home
+        }
         guard settings.bool(forKey: TrialLaunch.optIn), speech.hasPermission else {
             message = TrialIssue.locked.rawValue
             needsSetup = true
@@ -720,6 +751,8 @@ final class TrialSession: ObservableObject {
 
     func changeTab(_ next: TrialTab) {
         guard next != tab else { return }
+        study = .queue
+        lastRemoval = nil
         #if PHRABIT_DAILY_BETA
         daily?.invalidate()
         #endif
@@ -735,6 +768,8 @@ final class TrialSession: ObservableObject {
 
     func changeLanguage(_ next: LabTarget) {
         guard next != target, idle else { return }
+        study = .queue
+        lastRemoval = nil
         #if PHRABIT_DAILY_BETA
         daily?.invalidate()
         #endif
@@ -1173,20 +1208,27 @@ final class TrialSession: ObservableObject {
         message = ""
     }
 
-    private func update(_ change: (inout TrialDeck) throws -> Void) {
-        guard !checkOnly else { return }
-        guard var copy = deck else { message = TrialIssue.persistence.rawValue; return }
+    @discardableResult
+    private func update(_ change: (inout TrialDeck) throws -> Void) -> Bool {
+        guard !checkOnly, active, idle, !readingDeck, presented == nil else { return false }
+        guard var copy = deck, !deckNeedsReload else { message = TrialIssue.persistence.rawValue; return false }
         do {
             try copy.update(directory: directory, change)
             deck = copy
+            hasDeckFile = true
             message = ""
+            return true
         } catch {
-            message = (error as? TrialIssue)?.rawValue ?? TrialIssue.space.rawValue
+            let issue = (error as? TrialIssue) ?? .space
+            deckNeedsReload = issue == .persistence
+            message = issue.rawValue
+            return false
         }
     }
 
     func save() {
-        guard idle, retryText == nil, let answer, answer.source == input, answer.language == target.rawValue, let rules else { return }
+        guard tab == .home, idle, retryText == nil, let answer, answer.confirmed, !isSaved,
+              answer.source == input, answer.language == target.rawValue, let rules else { return }
         update { deck in
             let phrase = try example ?? rules.phrase(answer)
             try deck.add(phrase, now: Date())
@@ -1194,15 +1236,70 @@ final class TrialSession: ObservableObject {
     }
 
     func remove(_ id: UUID) {
-        guard tab == .library else { return }
+        guard tab == .library, deck?.cards.contains(where: { $0.id == id && $0.phrase.language == target.rawValue }) == true else { return }
         stopPlayback()
-        update { $0.delete(id) }
+        var removal: TrialDeck.Removal?
+        if update({ removal = $0.delete(id) }) { lastRemoval = removal }
     }
 
-    func grade(_ id: UUID, _ grade: TrialCard.Grade) {
-        guard tab == .practice, deck?.next(language: target.rawValue, now: Date())?.id == id else { return }
+    func undoRemoval() {
+        guard tab == .library, let lastRemoval, lastRemoval.card.phrase.language == target.rawValue else { return }
+        if update({ try $0.restore(lastRemoval) }) { self.lastRemoval = nil }
+    }
+
+    func practiceOne(_ id: UUID) {
+        guard active, idle, !checkOnly, presented == nil, !deckNeedsReload,
+              let card = deck?.cards.first(where: { $0.id == id && $0.phrase.language == target.rawValue }) else { return }
+        if tab == .home && savedCard?.id != id { return }
         stopPlayback()
-        update { $0.grade(id, grade, now: Date()) }
+        changeTab(.practice)
+        study = .single(id, scheduled: card.due <= Date())
+        message = ""
+    }
+
+    func continuePractice() {
+        guard tab == .practice, idle else { return }
+        stopPlayback()
+        study = .queue
+        message = ""
+    }
+
+    func practiceCard(at now: Date) -> TrialCard? {
+        switch study {
+        case .single(let id, _):
+            return deck?.cards.first { $0.id == id && $0.phrase.language == target.rawValue }
+        case .finished(_, let date) where TrialDeck.sameStudyDay(date, now):
+            return nil
+        default:
+            return deck?.next(language: target.rawValue, now: now)
+        }
+    }
+
+    var extraPractice: Bool {
+        if case .single(_, false) = study { return true }
+        return false
+    }
+
+    @discardableResult
+    func finishExtra(_ id: UUID) -> Bool {
+        let now = Date()
+        guard tab == .practice, extraPractice, practiceCard(at: now)?.id == id else { return false }
+        stopPlayback()
+        guard update({ $0.practiceAgain(id, now: now) }) else { return false }
+        study = .finished(id, now)
+        return true
+    }
+
+    @discardableResult
+    func grade(_ id: UUID, _ grade: TrialCard.Grade) -> Bool {
+        let now = Date()
+        guard tab == .practice, !extraPractice, let card = practiceCard(at: now),
+              card.id == id, card.due <= now else { return false }
+        stopPlayback()
+        guard update({ $0.grade(id, grade, now: now) }) else { return false }
+        if case .queue = study, deck?.next(language: target.rawValue, now: now) != nil { return true }
+        study = .finished(id, now)
+        return true
     }
 }
 #endif

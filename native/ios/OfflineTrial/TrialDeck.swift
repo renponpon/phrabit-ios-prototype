@@ -23,6 +23,17 @@ struct TrialCard: Identifiable, Codable, Equatable {
         return interval < 3 ? "学習中" : "復習中"
     }
 
+    func matches(_ query: String) -> Bool {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        if words.isEmpty || phrase.source.range(of: words, options: options) != nil ||
+            phrase.text.range(of: words, options: options) != nil { return true }
+        guard let reading = phrase.reading else { return false }
+        let letters = words.filter { $0.isLetter }
+        guard !letters.isEmpty, words.allSatisfy({ $0.isLetter || $0.isWhitespace || $0.isPunctuation }) else { return false }
+        return reading.filter { $0.isLetter }.range(of: letters, options: options) != nil
+    }
+
     mutating func record(_ grade: Grade, now: Date) {
         if grade == .retry {
             interval = 10.0 / 1440
@@ -55,12 +66,12 @@ struct TrialDeck: Codable, Equatable {
     private(set) var cards: [TrialCard] = []
     private(set) var studyDays = Set<String>()
 
-    private static var calendar: Calendar {
+    private static let calendar: Calendar = {
         var value = Calendar(identifier: .gregorian)
         value.timeZone = TimeZone(identifier: "Asia/Tokyo") ?? .gmt
         value.firstWeekday = 2
         return value
-    }
+    }()
 
     private static func dayKey(_ date: Date) -> String {
         let day = calendar.dateComponents([.year, .month, .day], from: date)
@@ -76,19 +87,40 @@ struct TrialDeck: Codable, Equatable {
         }
     }
 
-    private var valid: Bool {
-        version == 1 && cards.count <= 500 && Set(cards.map(\.id)).count == cards.count &&
-        cards.allSatisfy { $0.phrase.isValid && $0.interval >= 0 && (1.3...3.5).contains($0.ease) && $0.streak >= 0 }
+    func consecutiveDays(at date: Date) -> Int {
+        let calendar = Self.calendar
+        var day = date
+        var total = 0
+        while total < studyDays.count && studyDays.contains(Self.dayKey(day)) {
+            total += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: day) else { break }
+            day = previous
+        }
+        return total
     }
 
-    static func read(directory: URL) throws -> Self {
+    static func sameStudyDay(_ first: Date, _ second: Date) -> Bool {
+        calendar.isDate(first, inSameDayAs: second)
+    }
+
+    func scheduled(language: String, now: Date) -> [TrialCard] {
+        cards.filter { $0.phrase.language == language && $0.due <= now }
+    }
+
+    private var valid: Bool {
+        version == 1 && cards.count <= 500 && Set(cards.map(\.id)).count == cards.count &&
+        cards.allSatisfy { $0.phrase.isValid && $0.interval >= 0 && (1.3...3.5).contains($0.ease) &&
+            $0.streak >= 0 && $0.streak < Int.max && $0.due.timeIntervalSinceReferenceDate.isFinite }
+    }
+
+    static func read(directory: URL, allowMissing: Bool = true) throws -> Self {
         let file = directory.appendingPathComponent("cards-v1.json")
         do {
             let data = try Data(contentsOf: file)
             let deck = try JSONDecoder().decode(Self.self, from: data)
             guard deck.valid else { throw TrialIssue.persistence }
             return deck
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        } catch let error as CocoaError where allowMissing && error.code == .fileReadNoSuchFile {
             return Self()
         } catch {
             throw TrialIssue.persistence
@@ -98,8 +130,8 @@ struct TrialDeck: Codable, Equatable {
     mutating func update(directory: URL, _ edit: (inout Self) throws -> Void) throws {
         var next = self
         try edit(&next)
-        guard next != self else { return }
         guard next.valid, try Self.read(directory: directory) == self else { throw TrialIssue.persistence }
+        guard next != self else { return }
         do {
             let manager = FileManager.default
             var folder = directory
@@ -128,12 +160,32 @@ struct TrialDeck: Codable, Equatable {
         cards.insert(TrialCard(phrase: phrase, now: now), at: 0)
     }
 
-    mutating func delete(_ id: UUID) {
-        cards.removeAll { $0.id == id }
+    struct Removal {
+        let card: TrialCard
+        let index: Int
+    }
+
+    @discardableResult
+    mutating func delete(_ id: UUID) -> Removal? {
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return nil }
+        return Removal(card: cards.remove(at: index), index: index)
+    }
+
+    mutating func restore(_ removal: Removal) throws {
+        guard cards.count < 500 else { throw TrialIssue.limit }
+        guard !cards.contains(where: { $0.id == removal.card.id || $0.phrase.matches(removal.card.phrase) }) else {
+            throw TrialIssue.persistence
+        }
+        cards.insert(removal.card, at: min(removal.index, cards.count))
     }
 
     func next(language: String, now: Date) -> TrialCard? {
-        cards.filter { $0.phrase.language == language && $0.due <= now }.min { $0.due < $1.due }
+        scheduled(language: language, now: now).min { $0.due < $1.due }
+    }
+
+    mutating func practiceAgain(_ id: UUID, now: Date) {
+        guard cards.contains(where: { $0.id == id }) else { return }
+        studyDays.insert(Self.dayKey(now))
     }
 
     mutating func grade(_ id: UUID, _ grade: TrialCard.Grade, now: Date) {

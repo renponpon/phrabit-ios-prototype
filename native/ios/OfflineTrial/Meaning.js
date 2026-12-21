@@ -874,6 +874,20 @@
         !/[0-9一二三四五六七八九十两兩这這那哪几幾每多]$/u.test(before)) return "zhǐ";
   }
 
+  const fourthTone = new Map(Object.entries({
+    去: "qù", 是: "shì", 会: "huì", 會: "huì", 要: "yào", 用: "yòng", 在: "zài",
+    过: "guò", 過: "guò", 对: "duì", 對: "duì", 见: "jiàn", 見: "jiàn",
+    怕: "pà", 太: "tài", 够: "gòu", 夠: "gòu", 再: "zài", 必: "bì"
+  }));
+
+  function spokenNegative(letters, index, current, next) {
+    const following = letters[index + 1];
+    if (current?.sound !== "bù" || !next || fourthTone.get(following) !== next.sound ||
+        !/^\s+$/u.test(current.gap)) return false;
+    const previous = letters[index - 1];
+    return !previous || (previous !== following && /[我你您他她它们們就先也都还還再才却卻真并並天次晚请請]/u.test(previous));
+  }
+
   function pinyin(source, language, target, raw, original) {
     if (!original || (!original.text && !original.uncertain.length)) return original;
     const resolved = new Map();
@@ -896,7 +910,8 @@
     const masked = normalized.replace(/\p{Script=Han}+/gu, clause => {
       const letters = Array.from(clause);
       return letters.map((han, index) => {
-        const sound = pronunciation(han, letters.slice(Math.max(0, index - 8), index).join(""),
+        const negative = han === "不" && spokenNegative(letters, index, tokenAt(position), tokenAt(position + 1));
+        const sound = negative ? "bú" : pronunciation(han, letters.slice(Math.max(0, index - 8), index).join(""),
           letters.slice(index + 1, index + 7).join(""), matchesFromPrevious);
         if (sound) resolved.set(position, sound);
         position++;
@@ -1100,7 +1115,37 @@
     return clear;
   }
 
+  function clockReading(target, raw) {
+    const hours = [...target.matchAll(/[0-9０-９]+/gu)];
+    const sounds = [...raw.matchAll(/[0-9０-９]+/gu)];
+    if (!hours.length || hours.length > 2 || hours.length !== sounds.length) return;
+    const han = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+    const latin = ["líng", "yī", "èr", "sān", "sì", "wǔ", "liù", "qī", "bā", "jiǔ", "shí"];
+    let text = target;
+    let reading = raw;
+    for (let index = hours.length - 1; index >= 0; index--) {
+      const hour = hours[index], sound = sounds[index];
+      const digits = hour[0].normalize("NFKC");
+      const prefix = target.slice(0, hour.index);
+      const before = raw.slice(0, sound.index);
+      const suffix = target.slice(hour.index + hour[0].length);
+      const after = raw.slice(sound.index + sound[0].length);
+      if (!/^(?:[0-9]|1[0-9]|2[0-3])$/u.test(digits) || sound[0].normalize("NFKC") !== digits ||
+          !/(?:^|[，,。；;、是到在从從下午晚上早约約]|改成|改为|改為)$/u.test(prefix) ||
+          !/^[点點](?:$|[，,。？?！!半整钟鐘见見集开開始出到以左前后後吧吗嗎呢再])/u.test(suffix) ||
+          !/^\s*diǎn(?!\p{Letter})/iu.test(after) ||
+          [...prefix.matchAll(/\p{Script=Han}/gu)].length !== [...before.matchAll(/\p{Letter}+/gu)].length) return;
+      const value = Number(digits);
+      const parts = value < 10 ? [value] : value < 20 ? [10] : [2, 10];
+      if (value >= 10 && value % 10) parts.push(value % 10);
+      text = prefix + parts.map(part => han[part]).join("") + text.slice(hour.index + hour[0].length);
+      reading = before + " " + parts.map(part => latin[part]).join(" ") + " " + reading.slice(sound.index + sound[0].length);
+    }
+    return { text, reading: reading.replace(/\s+/gu, " ").trim() };
+  }
+
   function numberedReading(target, raw) {
+    if (/[0-9０-９][点點]/u.test(target)) return clockReading(target, raw.normalize("NFC"));
     const number = target.match(/[0-9０-９]+/gu);
     const digits = raw.match(/[0-9０-９]+/gu);
     if (number?.length !== 1 || digits?.length !== 1) return;

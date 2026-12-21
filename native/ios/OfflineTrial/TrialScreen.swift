@@ -32,7 +32,7 @@ struct TrialScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !model.message.isEmpty {
+            if !model.message.isEmpty && model.message != TrialIssue.persistence.rawValue {
                 Text(model.message).font(.footnote).foregroundStyle(Color.mist)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 10)
                     .accessibilityAddTraits(.isStaticText)
@@ -276,7 +276,10 @@ private struct TrialHome: View {
                         }.padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
                     }
                     if let answer = model.answer, model.idle, model.retryText == nil {
-                        if !model.message.isEmpty { Text("前の翻訳").font(.footnote).foregroundStyle(Color.mist) }
+                        if !model.message.isEmpty && !model.deckNeedsReload &&
+                            ![TrialIssue.limit.rawValue, TrialIssue.space.rawValue].contains(model.message) {
+                            Text("前の翻訳").font(.footnote).foregroundStyle(Color.mist)
+                        }
                         TrialResult(model: model, answer: answer) {
                             proxy.scrollTo("editor", anchor: .top)
                             editing = true
@@ -486,9 +489,18 @@ struct TrialResult: View {
                         Text("返答例：\(reply)\n\(japanese)").font(.subheadline)
                     }
                 }
-                Button(model.isSaved ? "ドリルに追加済み" : "ドリルに追加") { model.save() }
-                    .buttonStyle(TrialButton(primary: true))
-                    .disabled(model.isSaved || model.deck == nil)
+                if model.readingDeck || model.deckNeedsReload || model.deck == nil {
+                    TrialDeckStatus(model: model)
+                } else if let card = model.savedCard {
+                    Label("保存・ドリルに追加済み", systemImage: "checkmark.circle.fill")
+                        .font(.footnote.bold()).foregroundStyle(Color.mint)
+                    Button("この一言を練習") { model.practiceOne(card.id) }
+                        .buttonStyle(TrialButton(primary: true))
+                } else {
+                    Button { model.save() } label: {
+                        Label("ドリルに追加", systemImage: "plus")
+                    }.buttonStyle(TrialButton(primary: true))
+                }
             }
             if model.checkOnly { Text(model.timing).font(.caption.monospacedDigit()).foregroundStyle(Color.mist) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
