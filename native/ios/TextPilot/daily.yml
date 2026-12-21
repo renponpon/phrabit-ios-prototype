@@ -12,6 +12,8 @@ targets:
       Release: TextPilot.xcconfig
     sources:
       - DailyBeta.swift
+      - IntegratedSession.swift
+      - IntegratedBridge.swift
       - ../OfflineLab/LabCore.swift
       - ../OfflineLab/LabQuality.swift
       - ../OfflineLab/LabModel.swift
