@@ -197,23 +197,57 @@
         (notify ? "。dào le qǐng tí xǐng wǒ，hǎo ma" : "")));
   }
 
+  function repeatInvitationIntent(phrase) {
+    const request = /(?:また(?:今度)?|次も|次回も|次はまた)(?:(?:私|僕|ぼく)を)?誘って(?:ね|ください|ほしい)?$/u.exec(phrase);
+    if (!request) return null;
+    const response = phrase.slice(0, request.index).replace(/(?:けど|けれども?|が|。)$/u, "");
+    const subject = /^(?:(私|僕|ぼく)は)?(今日|今回)は(?:(私|僕|ぼく)は)?/u.exec(response);
+    if (!subject || (subject[1] && subject[3])) return null;
+    const action = response.slice(subject[0].length);
+    const decline = /^(?:そのお?誘い[はを])?遠慮(?:しておく|しとく|しておきます|します)$/u;
+    if (!decline.test(action) && !/^(?:参加しません|参加を見送ります|行かない|やめておく)$/u.test(action)) return null;
+    return { when: subject[2] === "今日" ? "今天" : "这次", speaker: "我", inviter: "你", guest: "我" };
+  }
+
+  function invitationEvents(text) {
+    const sentence = text.replace(/[。.!！]$/u, "");
+    const clauses = sentence.split(/[,，。;；]/u);
+    if (clauses.length === 1) {
+      const contrast = sentence.search(/不过|但是|但/u);
+      if (contrast < 1) return null;
+      clauses.splice(0, 1, sentence.slice(0, contrast), sentence.slice(contrast));
+    }
+    if (clauses.length !== 2) return null;
+    const response = /^(我|你|他|她)?(今天|这次|明天)(我|你|他|她)?(就先|就|先)?(不)?(去|参加|接受(?:那个|这个)?邀请)了$/u.exec(clauses[0]);
+    if (!response) return null;
+    const [, before, when, after, marker, negative, action] = response;
+    if (before && after) return null;
+    const speaker = before || after;
+    if (!speaker && marker !== "就先") return null;
+    const request = /^(?:不过|但是|但)?(请)?(?:下次|下回|下一次)(你|我|他|她)?(请)?再(约|邀请|叫上|叫)(我|你|他|她)(一起去|一起参加)?(吧|哦)?$/u.exec(clauses[1]);
+    if (!request) return null;
+    const [, polite, inviter, please, verb, guest, jointActivity, particle] = request;
+    if (polite && (inviter || please)) return null;
+    if (inviter && !please && !particle) return null;
+    if (verb === "叫" && !jointActivity && !polite && !please && !particle) return null;
+    return {
+      when, speaker: speaker || "我", declined: negative === "不",
+      blunt: action.startsWith("接受"), inviter: inviter || "你", guest
+    };
+  }
+
   function invitation(phrase, text, english, offer) {
     const prompt = "自分が誘いを断るのか、返事を保留するのか、相手に行動を控えてほしいのか確認してください。";
-    const declineNow = /^(?:私は)?(今日|今回)は(?:そのお?誘い[はを])?遠慮(?:しておく|しとく|しておきます|します)(?:けど|けれども?|が|。)?また(?:今度)?誘って(?:ね|ください|ほしい)?$/u.exec(phrase);
-    if (declineNow && !english) {
-      const when = declineNow[1] === "今日" ? "今天" : "这次";
-      const clauses = text.replace(/[。.!！]$/u, "").split(/[,，。;；]/u);
-      if (clauses.length === 2 && /^(?:不过|但是|但)?下次请?再(?:约|邀请)我(?:吧|哦)?$/u.test(clauses[1])) {
-        if (clauses[0].startsWith(when) && /^就先不(?:去|参加)了$/u.test(clauses[0].slice(when.length))) return clear;
-        if (clauses[0].startsWith(when + "我") || clauses[0].startsWith("我" + when)) {
-          const refusal = clauses[0].slice(when.length + 1);
-          if (/^就?先?不(?:去|参加)了$/u.test(refusal)) return clear;
-          if (/^就?不接受(?:那|这)个邀请了$/u.test(refusal)) {
-            return ask("invitation", "「不接受」はきっぱり断る響きがあります。「今回は見送るけど、また誘ってね」という気持ちに合っていますか？");
-          }
-        }
+    const repeat = english ? null : repeatInvitationIntent(phrase);
+    if (repeat) {
+      const events = invitationEvents(text);
+      if (!events || !events.declined || events.when !== repeat.when || events.speaker !== repeat.speaker ||
+          events.inviter !== repeat.inviter || events.guest !== repeat.guest) {
+        const when = repeat.when === "今天" ? "今日" : "今回";
+        return ask("invitation", when + "は自分が断り、次はまた誘ってほしいという意味が両方とも伝わるか確認してください。");
       }
-      return ask("invitation", declineNow[1] + "は自分が断り、次はまた誘ってほしいという意味が両方とも伝わるか確認してください。");
+      if (events.blunt) return ask("invitation", "「不接受」はきっぱり断る響きがあります。「今回は見送るけど、また誘ってね」という気持ちに合っていますか？");
+      return clear;
     }
     if (/参加でき(?:ません|ない)/u.test(phrase) && /(?:今度|次回|次も|また).{0,8}誘って(?:ください|ほしい|ね|$)/u.test(phrase)) {
       return ask("invitation", "今回は参加できないことと、次はまた誘ってほしいことの両方が伝わるか確認してください。");

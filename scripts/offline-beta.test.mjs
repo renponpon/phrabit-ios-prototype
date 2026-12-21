@@ -96,6 +96,47 @@ test("an omitted speaker needs both a precise refusal and an invitation addresse
   }
 });
 
+test("declining an invitation: match both events, not individual words", () => {
+  const source = "今日は遠慮しておくけど、また誘ってね。";
+  const translation = "今天我先不去了，不过下次再叫我吧。";
+  const reading = "jīn tiān wǒ xiān bú qù le, bú guò xià cì zài jiào wǒ ba.";
+  const result = review(source, translation, reading);
+  assert.equal(result.topic, null);
+  assert.equal(result.reading.text, reading);
+  assert.equal(review(source, translation, "jīn tiān").reading.text, null);
+  for (const [japanese, chinese] of [
+    [source, "我今天就不去了。下回再叫上我吧！"],
+    [source, "今天我先不去了不过下次再约我吧。"],
+    ["今日は行かないけど、また誘ってね。", "今天我不去了，下次再叫我一起去吧。"],
+    ["今回は参加しませんが、次回も私を誘ってください。", "这次我不参加了，下次请再邀请我。"],
+    ["今回は参加を見送ります。また誘ってください。", "这次我先不参加了。下回再叫上我一起参加吧。"],
+    ["今日はやめておくけど、また誘ってね。", "今天我就不去了，下次再约我吧。"],
+    ["今日はぼくは遠慮しておく。また誘ってね。", "今天我不去了，下一次请再邀请我。"],
+    ["僕は今回は遠慮します。また今度誘ってください。", "这次我先不参加了，请下次再约我。"],
+    ["今回は遠慮しとくけど次も誘ってね。", "这次就先不去了，下次你再叫我吧。"]
+  ]) assert.equal(review(japanese, chinese).topic, null, chinese);
+  for (const text of [
+    "今天我先去了，不过下次再叫我吧。", "今天我不一定去，不过下次再叫我吧。",
+    "今天我先不去了，不过下次再叫我起床吧。", "今天我先不去了，不过下次再叫我老师吧。",
+    "今天我先不去了，下次再叫我。", "今天我先不去了，下次再叫我去吧。",
+    "今天我先不去了，下次再叫他一起去吧。", "今天我先不去了，下次再叫我一起去上班吧。",
+    "今天我先不去了，不过下次再叫我去上班吧。", "今天我先不去了，不过下次我再叫你吧。",
+    "今天我先不去了，不过下次别再叫我吧。", "今天我先不去了，不过下次再叫他吧。",
+    "今天我先不去了，不过下次再叫我吧？", "今天我先不去了，不过下次再叫我吧。你也别来。",
+    "今天你先不去了，不过下次再叫我吧。", "今天就先不客气了，下次再叫我吧。",
+    "今天我先不去了，下次他再叫我吧。", "今天我先不去了，明天再叫我吧。",
+    "今天我先不去了，不过下次再叫我，不用了。", "我今天先不去了，下次我再约你吧。",
+    "今天我先不去了，叫我吧。", "下次再叫我吧。", "今天我先不去了。"
+  ]) assert.ok(review(source, text).topic, text);
+  for (const other of [
+    "今日は遠慮しておくけど、次は私から誘うよ。", "今回は遠慮しておくけど、また誘ってね。",
+    "今日は遠慮しておくけど、また誘わないでね。", "今日は遠慮しておくけど、また誘ってね？",
+    "今日は行かないけど、また彼を誘ってね。", "今日は参加しませんが、次回は私が誘います。",
+    "今日はやめておくけど、明日また誘ってね。", "今日は参加できないけど、また誘ってね。",
+    "今日は遠慮しておくけど、また誘ってねと彼が言った。", "今日は参加できません。また誘ってください。"
+  ]) assert.ok(review(other, translation).topic, other);
+});
+
 test("clear requests never show a misleading translation or need confirmation", () => {
   for (const [source, chinese, traditional, english, reading] of [
     ["お箸をもう１膳いただけますか？", "可以再给我一双筷子吗？", "可以再給我一雙筷子嗎？",

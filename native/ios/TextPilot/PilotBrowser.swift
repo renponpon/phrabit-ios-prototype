@@ -237,7 +237,7 @@ final class PilotBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     if (fields !== allowed || (path === "/api/ios/guest/challenge" && payload.purpose !== "device-check"))
         throw Error("fields");
     const outgoing = {"Content-Type":"application/json","Accept":"application/json"};
-    if (daily && path === "/api/ios/guest/challenge") outgoing["X-Phrabit-Build"] = "20.1";
+    if (daily && path === "/api/ios/guest/challenge") outgoing["X-Phrabit-Build"] = "21.1";
     const voice = daily || (typeof voiceSamples !== "undefined" && Array.isArray(voiceSamples));
     if ((path === "/api/beta/challenge" || (voice && path === "/api/ios/guest/challenge")) &&
         headers["X-Device-Challenge"] !== undefined) {
