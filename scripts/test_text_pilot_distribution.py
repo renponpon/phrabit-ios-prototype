@@ -298,7 +298,7 @@ class TextPilotDistributionTests(unittest.TestCase):
                     inspect()
 
     def test_candidate_first_attempt_and_sign_only_configuration(self):
-        current = dict(self.env, GITHUB_RUN_NUMBER="20", INTEGRATION_PILOT="27.1")
+        current = dict(self.env, GITHUB_RUN_NUMBER="21", INTEGRATION_PILOT="27.1")
         for stage in ("verify", "project", "sign", "upload", "clean"):
             self.assertEqual(pilot.context(current, stage), "27.1")
             for key in ("IOS_CANDIDATE_TARGET_271", "IOS_TERRA_PILOT_CONFIG"):
@@ -308,8 +308,8 @@ class TextPilotDistributionTests(unittest.TestCase):
                     with self.assertRaises(PilotError):
                         pilot.context({**current, key:"fixture"}, stage)
         for invalid in ({"OWNER_ONLY":"false"}, {"GITHUB_RUN_NUMBER":"16"}, {"GITHUB_RUN_NUMBER":"17"},
-                        {"GITHUB_RUN_NUMBER":"18"}, {"GITHUB_RUN_NUMBER":"19"}, {"GITHUB_RUN_NUMBER":"21"},
-                        {"INTEGRATION_PILOT":"28.1"},
+                        {"GITHUB_RUN_NUMBER":"18"}, {"GITHUB_RUN_NUMBER":"19"}, {"GITHUB_RUN_NUMBER":"20"},
+                        {"GITHUB_RUN_NUMBER":"22"}, {"INTEGRATION_PILOT":"28.1"},
                         {"GITHUB_RUN_ATTEMPT":"2"}, {"INTEGRATION_PILOT":"26.1"}, {"INTEGRATION_PILOT":"42.1"},
                         {"VOICE_PILOT":"22.1"}, {"IOS_SYNC_TARGET_261":"old"}, {"IOS_INTEGRATION_PREVIEW_HOST_251":"old"}):
             with self.subTest(invalid=invalid), self.assertRaises(PilotError):
