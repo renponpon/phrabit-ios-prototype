@@ -24,7 +24,10 @@ function edit(path, change) {
   writeFileSync(path, contents);
 }
 
-assert.equal(process.argv.length, 2);
+const syncOnly = process.argv[2] === "--sync-only";
+assert.equal(process.argv.length, syncOnly ? 3 : 2);
+const screenDigest = "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df";
+const projectDigest = "34f9aba9cefba7372e95560573ca702cb13e4ad0b3aed770d52e3096ec8334f5";
 const stage = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "phrabit-unified-"));
 const pilot = join(stage, "TextPilot");
 mkdirSync(pilot);
@@ -67,6 +70,25 @@ edit(output("GuestTabsConfiguration.swift"), (replace, between) => {
   callback(replace);
   between("    #if PHRABIT_STORE_CANDIDATE\n    #if PHRABIT_TABS_DEVICE_ONLY", "    init?(settings: [String: Any] = Bundle.main.infoDictionary ?? [:]) {\n        func origin", "");
   between("    #endif\n\n    func betaConsentMarker", "    func permits(", "\n");
+  if (syncOnly) {
+    between("        #if !PHRABIT_GUEST_OWNER_VOICE", "        self.web = web", [
+      '        guard settings["CFBundleIdentifier"] as? String == "com.phrabit.accounts",',
+      '              settings["CFBundleVersion"] as? String == "26.1",',
+      '              let webHost = web.host, let authHost = auth.host,',
+      '              settings["PhrabitIntegrationHost"] as? String == webHost,',
+      '              web.absoluteString == "https://" + webHost, api == web,',
+      '              auth.absoluteString == "https://" + authHost,',
+      '              authHost.range(of: #"\\A[a-z]{20}\\.supabase\\.co\\z"#, options: .regularExpression) != nil,',
+      '              let digest = settings["StudyHostDigest"] as? String, digest == "' + screenDigest + '",',
+      '              SHA256.hash(data: Data(webHost.utf8)).map({ String(format: "%02x", $0) }).joined() == digest,',
+      '              SHA256.hash(data: Data(authHost.prefix(20).utf8)).map({ String(format: "%02x", $0) }).joined() == "' + projectDigest + '"',
+      '        else { return nil }',
+      '',
+    ].join("\n"));
+    between("        #if PHRABIT_TABS_DEVICE_ONLY\n", "    }\n}\n\nprivate final class GuestTabsConnection",
+      "        throw GuestBetaTranslation.Failure.unavailable\n");
+    return;
+  }
   between("        #if PHRABIT_TABS_DEVICE_ONLY\n", "        guard path == ", "");
   between("        let capture = false", "        try Task.checkCancellation()", "        let capture = false\n");
 });
@@ -81,6 +103,7 @@ edit(output("GuestBetaTranslation.swift"), (replace, between) => {
 assert(read(output("GuestBetaTranslation.swift")).includes(translation.slice(
   translation.indexOf("    func explanationProof("), translation.indexOf("    func submitStoppedRecording("))));
 edit(output("study.yml"), replace => {
+  if (syncOnly) replace('PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"', 'PhrabitTextPilotHost: "invalid.example"');
   replace('CURRENT_PROJECT_VERSION: "25.1"', 'CURRENT_PROJECT_VERSION: "26.1"');
   replace("      - StudyScreen.swift", ["StudyScreen", ...additions].map(name => "      - " + name + ".swift").join("\n"));
   replace("        CFBundleDisplayName: Phrabit β", [
@@ -88,11 +111,12 @@ edit(output("study.yml"), replace => {
     "        CFBundleURLTypes:",
     "          - CFBundleURLSchemes: [com.phrabit.accounts]",
     "        PhrabitTabsOrigin: https://$(INTEGRATION_PREVIEW_HOST)",
-    "        PhrabitGuestAPIOrigin: https://$(UNIFIED_API_HOST)",
+    syncOnly ? "        PhrabitGuestAPIOrigin: https://$(INTEGRATION_PREVIEW_HOST)" : "        PhrabitGuestAPIOrigin: https://$(UNIFIED_API_HOST)",
     '        PhrabitTabsAuthOrigin: "$(UNIFIED_TEST_AUTH_ORIGIN)"',
   ].join("\n"));
   replace("Terra接続時は送信操作で日本語を、解説付きの追加操作で日本語と訳文をOpenAIに送ります。",
-    "Terra翻訳時は確認した文章をOpenAIに、同意後の解説生成時は原文・訳文・読みをGoogle Geminiに送ります。");
+    syncOnly ? "同期検証中は翻訳・音声認識とも端末内です。AI翻訳と解説生成は停止しています。" :
+      "Terra翻訳時は確認した文章をOpenAIに、同意後の解説生成時は原文・訳文・読みをGoogle Geminiに送ります。");
 });
 for (const name of ["StudyScreen", "DailyBeta", "PilotBrowser", "IntegratedBridge"]) {
   const path = output(name + ".swift");
@@ -101,7 +125,13 @@ for (const name of ["StudyScreen", "DailyBeta", "PilotBrowser", "IntegratedBridg
   writeFileSync(path, source.replaceAll('"25.1"', '"26.1"'));
 }
 edit(output("StudyScreen.swift"), (replace, between) => {
-  between("              host.range(of:", "              let digest =", [
+  if (syncOnly) {
+    replace('        guard bundle.bundleIdentifier == "com.phrabit.accounts",', [
+      '        guard bundle.bundleIdentifier == "com.phrabit.accounts",',
+      '              GuestTabsConfiguration(settings: bundle.infoDictionary ?? [:]) != nil,',
+    ].join("\n"));
+    replace("              SHA256.hash(data: Data(host.utf8))", '              digest == "' + screenDigest + '",\n              SHA256.hash(data: Data(host.utf8))');
+  } else between("              host.range(of:", "              let digest =", [
     '              host.range(of: #"\\Aphrabit-[a-z0-9]{3,24}-beta-web\\.vercel\\.app\\z"#,',
     '                         options: .regularExpression) != nil,',
     '',
@@ -115,12 +145,28 @@ edit(output("StudyScreen.swift"), (replace, between) => {
   ].join("\n"));
   replace("    private func suspend() {", "    private func suspend() {\n        accounts?.interrupt()");
   replace("        current = navigation", "        accounts?.interrupt(navigation: true)\n        current = navigation");
+  if (syncOnly) {
+    between('                    Section("翻訳と学習用の解説") {', '                }\n            }\n            Divider()\n            Button(connecting', [
+      '                    Section("同期の検証") {',
+      '                        Text("Googleログイン後はβ専用の保存先と同期します。普段のPhrabitとは別です。")',
+      '                        Text("準備済みの端末内翻訳のみ利用できます。AI翻訳・解説生成は停止しています。")',
+      '                    }',
+      '',
+    ].join("\n"));
+    return;
+  }
   between('                        Text("送信の案内がある', "                        if host.connection", [
     '                        Text("ログイン後に同意して解説を作る場合、原文・訳文・読みがGoogle Geminiに送られます。音声は送りません。個人情報や機密情報は入力しないでください。")',
     '                        Text("接続はアプリ終了まで。端末内翻訳は準備済みの言語に限ります。検証用の保存先は普段のPhrabitとは別です。")',
     "",
   ].join("\n"));
 });
+if (syncOnly) {
+  edit(output("OriginalAccountBridge.swift"), replace =>
+    replace('["login", "explanation"].contains(action)', 'action == "login"'));
+  assert.doesNotMatch(read(output("GuestTabsConfiguration.swift")), /URLRequest\(|-beta-voice/);
+  assert.doesNotMatch(read(output("StudyScreen.swift")), /connecting = true|-beta-web/);
+}
 edit(output("IntegratedBridge.swift"), (replace, between) => {
   replace("        : button.dataset.phrabitStudy ? 'study'\n", "");
   replace(" : action === 'study' ? button.dataset.phrabitStudy", "");
