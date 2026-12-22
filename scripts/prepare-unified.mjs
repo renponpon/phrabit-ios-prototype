@@ -25,8 +25,12 @@ function edit(path, change) {
 }
 
 const syncOnly = process.argv[2] === "--sync-only";
-assert.equal(process.argv.length, syncOnly ? 3 : 2);
-const screenDigest = "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df";
+const candidate = process.argv[2] === "--candidate";
+const pinned = syncOnly || candidate;
+assert.equal(process.argv.length, pinned ? 3 : 2);
+const version = candidate ? "27.1" : "26.1";
+const screenDigest = candidate ? "958f38ca16b2af3fec1ad0c054ae48c77772e407ae2c9608ef4a7fde956249c7" :
+  "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df";
 const projectDigest = "34f9aba9cefba7372e95560573ca702cb13e4ad0b3aed770d52e3096ec8334f5";
 const stage = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "phrabit-unified-"));
 const pilot = join(stage, "TextPilot");
@@ -55,6 +59,20 @@ const core = join(guest, "Core/Sources/PhrabitCaptureCore");
 const additions = ["OriginalAccountBridge", "GuestBetaTranslation", "GuestTabsConfiguration",
   "CaptureBrowserLogin", "CaptureAuthConfiguration", "CaptureAccessError"];
 cpSync(join(ios, "TextPilot/OriginalAccountBridge.swift"), output("OriginalAccountBridge.swift"));
+if (candidate) {
+  additions.push("CandidateLesson");
+  include("CandidateLesson.swift");
+  edit(output("OriginalAccountBridge.swift"), replace => {
+    replace('dataset.phrabitStudy !== "26.1"', 'dataset.phrabitStudy !== "27.1"');
+    replace("exchange: configuration.exchange)", [
+      "exchange: { [weak self] path, headers, body in",
+      "                    guard let self, self.signing == identifier, self.page == page, let web = self.web",
+      "                    else { throw CancellationError() }",
+      "                    return try await CandidateLesson.issue(web: web, page: page, path: path, headers: headers, body: body)",
+      "                })",
+    ].join("\n"));
+  });
+}
 for (const file of ["GuestTabsConfiguration", "GuestBetaTranslation"]) {
   cpSync(join(guest, "GuestBeta", file + ".swift"), output(file + ".swift"));
 }
@@ -70,10 +88,10 @@ edit(output("GuestTabsConfiguration.swift"), (replace, between) => {
   callback(replace);
   between("    #if PHRABIT_STORE_CANDIDATE\n    #if PHRABIT_TABS_DEVICE_ONLY", "    init?(settings: [String: Any] = Bundle.main.infoDictionary ?? [:]) {\n        func origin", "");
   between("    #endif\n\n    func betaConsentMarker", "    func permits(", "\n");
-  if (syncOnly) {
+  if (pinned) {
     between("        #if !PHRABIT_GUEST_OWNER_VOICE", "        self.web = web", [
       '        guard settings["CFBundleIdentifier"] as? String == "com.phrabit.accounts",',
-      '              settings["CFBundleVersion"] as? String == "26.1",',
+      '              settings["CFBundleVersion"] as? String == "' + version + '",',
       '              let webHost = web.host, let authHost = auth.host,',
       '              settings["PhrabitIntegrationHost"] as? String == webHost,',
       '              web.absoluteString == "https://" + webHost, api == web,',
@@ -104,14 +122,14 @@ assert(read(output("GuestBetaTranslation.swift")).includes(translation.slice(
   translation.indexOf("    func explanationProof("), translation.indexOf("    func submitStoppedRecording("))));
 edit(output("study.yml"), replace => {
   if (syncOnly) replace('PhrabitTextPilotHost: "$(PILOT_PREVIEW_HOST)"', 'PhrabitTextPilotHost: "invalid.example"');
-  replace('CURRENT_PROJECT_VERSION: "25.1"', 'CURRENT_PROJECT_VERSION: "26.1"');
+  replace('CURRENT_PROJECT_VERSION: "25.1"', 'CURRENT_PROJECT_VERSION: "' + version + '"');
   replace("      - StudyScreen.swift", ["StudyScreen", ...additions].map(name => "      - " + name + ".swift").join("\n"));
   replace("        CFBundleDisplayName: Phrabit β", [
     "        CFBundleDisplayName: Phrabit β",
     "        CFBundleURLTypes:",
     "          - CFBundleURLSchemes: [com.phrabit.accounts]",
     "        PhrabitTabsOrigin: https://$(INTEGRATION_PREVIEW_HOST)",
-    syncOnly ? "        PhrabitGuestAPIOrigin: https://$(INTEGRATION_PREVIEW_HOST)" : "        PhrabitGuestAPIOrigin: https://$(UNIFIED_API_HOST)",
+    pinned ? "        PhrabitGuestAPIOrigin: https://$(INTEGRATION_PREVIEW_HOST)" : "        PhrabitGuestAPIOrigin: https://$(UNIFIED_API_HOST)",
     '        PhrabitTabsAuthOrigin: "$(UNIFIED_TEST_AUTH_ORIGIN)"',
   ].join("\n"));
   replace("Terra接続時は送信操作で日本語を、解説付きの追加操作で日本語と訳文をOpenAIに送ります。",
@@ -122,10 +140,10 @@ for (const name of ["StudyScreen", "DailyBeta", "PilotBrowser", "IntegratedBridg
   const path = output(name + ".swift");
   const source = read(path);
   assert(source.includes('"25.1"'));
-  writeFileSync(path, source.replaceAll('"25.1"', '"26.1"'));
+  writeFileSync(path, source.replaceAll('"25.1"', JSON.stringify(version)));
 }
 edit(output("StudyScreen.swift"), (replace, between) => {
-  if (syncOnly) {
+  if (pinned) {
     replace('        guard bundle.bundleIdentifier == "com.phrabit.accounts",', [
       '        guard bundle.bundleIdentifier == "com.phrabit.accounts",',
       '              GuestTabsConfiguration(settings: bundle.infoDictionary ?? [:]) != nil,',
