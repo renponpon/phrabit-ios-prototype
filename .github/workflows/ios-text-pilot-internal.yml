@@ -24,7 +24,7 @@ concurrency:
   group: ios-accounts-only
   cancel-in-progress: false
 env:
-  INTEGRATION_PILOT: "25.1"
+  INTEGRATION_PILOT: "26.1"
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   REVIEWED_SHA: ${{ inputs.expected_commit }}
   OWNER_ONLY: ${{ inputs.owner_only && 'true' || 'false' }}
@@ -38,7 +38,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify integrated study, explicit sends and distribution boundaries
+      - name: Verify sync-only build, isolated login and internal distribution boundaries
         run: |
           set -euo pipefail
           node --test scripts/text-pilot.test.mjs scripts/offline-owner.test.mjs scripts/offline-beta.test.mjs scripts/daily-startup.test.mjs scripts/offline-pinyin.test.mjs
@@ -66,7 +66,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Prepare only the integrated study beta
+      - name: Prepare only the sync-only beta
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
@@ -82,7 +82,7 @@ jobs:
         env:
           CONFIG_DIGEST: ${{ inputs.config_digest }}
           IOS_TERRA_PILOT_CONFIG: ${{ secrets.IOS_TERRA_PILOT_CONFIG }}
-          IOS_INTEGRATION_PREVIEW_HOST_251: ${{ secrets.IOS_INTEGRATION_PREVIEW_HOST_251 }}
+          IOS_SYNC_TARGET_261: ${{ secrets.IOS_SYNC_TARGET_261 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}

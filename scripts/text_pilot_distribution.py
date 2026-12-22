@@ -21,6 +21,11 @@ VOICE_BUILD = "16.1"
 DAILY_BUILD = "22.1"
 INTEGRATION_BUILD = "23.1"
 STUDY_BUILD = "25.1"
+SYNC_BUILD = "26.1"
+SYNC_HOST_SHA256 = "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df"
+SYNC_AUTH_SHA256 = "34f9aba9cefba7372e95560573ca702cb13e4ad0b3aed770d52e3096ec8334f5"
+DISABLED_HOST = "invalid.example"
+MOCK_AUTH = "https://invalid.example"
 STUDY_HOST_SHA256 = "9c5c91bd0aa6e1f5a6de2033c67ba204f0442c373e8cc071ad4baf4a905ed2fc"
 STUDY_API_SHA256 = "efc5186cdd454462ef30af1023d9351f18efce86cc6b13a9ddd2a1a90394dc52"
 MOCK_API = "phrabit-text-pilot-synthetic-renponpons-projects.vercel.app"
@@ -43,7 +48,11 @@ def context(env, stage):
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
     version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
-    if int(number) >= 14:
+    if int(number) >= 16 or env.get("INTEGRATION_PILOT") == SYNC_BUILD:
+        require(version == SYNC_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
+                and not any(key.startswith("IOS_INTEGRATION_PREVIEW_HOST_") for key in env)
+                and (stage == "sign" or "IOS_SYNC_TARGET_261" not in env), "sync build not approved")
+    elif int(number) >= 14:
         require(version == STUDY_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
                 and not {"IOS_INTEGRATION_PREVIEW_HOST_231", "IOS_INTEGRATION_PREVIEW_HOST_241"}.intersection(env), "study build not approved")
     elif env.get("INTEGRATION_PILOT") or int(number) >= 13:
@@ -79,11 +88,51 @@ def study_digest(host, study_host, *, signed=False):
     return digest
 
 
-def check_info(info, version, host, study_host=None):
+def sync_digest(host, screen, auth, *, signed=False):
+    require(host == DISABLED_HOST and isinstance(screen, str) and isinstance(auth, str), "sync endpoints")
+    digest = hashlib.sha256(screen.encode()).hexdigest()
+    if not signed and (screen, auth) == (MOCK_HOST, MOCK_AUTH):
+        return digest
+    project = re.fullmatch(r"https://([a-z]{20})\.supabase\.co", auth)
+    require(project and hashlib.sha256(project[1].encode()).hexdigest() == SYNC_AUTH_SHA256
+            and re.fullmatch(r"phrabit-integration-preview-[a-z0-9]{9,16}-renponpons-projects\.vercel\.app", screen)
+            and digest == SYNC_HOST_SHA256, "unexpected sync target")
+    return digest
+
+
+def prepare_sync(runner):
+    script = PILOT.parents[2] / "scripts/prepare-unified.mjs"
+    stage = Path(run("node", script, "--sync-only", stage="isolated sync sources").decode().strip())
+    require(not stage.is_symlink() and stage.resolve(strict=True).parent == runner and
+            re.fullmatch(r"phrabit-unified-[a-zA-Z0-9]{6}", stage.name), "sync staging directory")
+    destination = runner / "sync-only-261"
+    require(not destination.exists() and not destination.is_symlink(), "duplicate sync project")
+    stage.rename(destination)
+    folder = destination / "TextPilot"
+    for name in ("TextPilot.xcconfig", "TextPilot.entitlements"):
+        require((folder / name).read_bytes() == (PILOT / name).read_bytes(), "sync signing settings")
+    settings = (folder / "GuestTabsConfiguration.swift").read_text(encoding="utf-8")
+    screen = (folder / "StudyScreen.swift").read_text(encoding="utf-8")
+    require(SYNC_HOST_SHA256 in screen and SYNC_HOST_SHA256 in settings and SYNC_AUTH_SHA256 in settings
+            and "connecting = true" not in screen and "URLRequest(" not in settings
+            and 'action == "login"' in (folder / "OriginalAccountBridge.swift").read_text(encoding="utf-8"),
+            "unexpected sync configuration")
+    return folder
+
+
+def check_info(info, version, host, study_host=None, sync_auth=None):
     require(info["CFBundleIdentifier"] == BUNDLE == "com.phrabit.accounts" and
             info["CFBundleExecutable"] == APP and info["UIDeviceFamily"] == [1], "pilot app")
     require(info["CFBundleVersion"] == version and info["CFBundleShortVersionString"] == "0.1.0", "version")
-    if version == STUDY_BUILD:
+    if version == SYNC_BUILD:
+        digest = sync_digest(host, study_host, sync_auth)
+        origin = "https://" + study_host
+        require(info.get("PhrabitTextPilotHost") == DISABLED_HOST and info.get("PhrabitIntegrationHost") == study_host
+                and info.get("StudyHostDigest") == digest and info.get("PhrabitTabsOrigin") == origin
+                and info.get("PhrabitGuestAPIOrigin") == origin and info.get("PhrabitTabsAuthOrigin") == sync_auth
+                and info.get("CFBundleURLTypes") == [{"CFBundleURLSchemes": [BUNDLE]}]
+                and info.get("CFBundleDisplayName") == "Phrabit β", "sync-only app")
+    elif version == STUDY_BUILD:
         digest = study_digest(host, study_host)
         require(info.get("PhrabitIntegrationHost") == study_host and info.get("PhrabitTextPilotHost") == host
                 and info.get("StudyHostDigest") == digest and info.get("CFBundleDisplayName") == "Phrabit β",
@@ -98,6 +147,12 @@ def check_info(info, version, host, study_host=None):
         require(info["PhrabitTextPilotHost"] == host and re.fullmatch(HOST, host)
                 and not info.get("PhrabitIntegrationHost"), "preview host")
     blocked = BLOCKED_KEYS
+    if version == SYNC_BUILD:
+        require(info.get("MinimumOSVersion") == "27.0" and info.get("NSMicrophoneUsageDescription") ==
+                "最長14.8秒の音声を端末内で文字にします。音声は保存・送信しません。同期検証中は翻訳・音声認識とも端末内です。AI翻訳と解説生成は停止しています。"
+                and info.get("NSSpeechRecognitionUsageDescription") ==
+                "端末内だけで日本語の音声を認識します。途中の認識結果は送りません。", "sync disclosure")
+        blocked = BLOCKED_KEYS - MIC_KEYS - {"CFBundleURLTypes"}
     if version in (VOICE_BUILD, DAILY_BUILD, STUDY_BUILD):
         require(info.get("MinimumOSVersion") == "27.0" and
                 all(isinstance(info.get(key), str) and "端末内" in info[key] for key in MIC_KEYS) and
@@ -137,11 +192,18 @@ def verify_voice_symbols(executable):
     require(b"SFSpeechRecognizer" not in symbols and b"AVAudioRecorder" not in symbols, "voice isolation")
 
 
-def inspect(app, version, host, team=None, certificate=None, study_host=None):
-    check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host, study_host)
+def inspect(app, version, host, team=None, certificate=None, study_host=None, sync_auth=None):
+    check_info(plistlib.loads((app / "Info.plist").read_bytes()), version, host, study_host, sync_auth)
     require(not (app / "PlugIns").exists() and not list(app.rglob("*.appex")), "extension")
     binary = (app / APP).read_bytes()
-    if version == INTEGRATION_BUILD:
+    if version == SYNC_BUILD:
+        sync_digest(host, study_host, sync_auth, signed=team is not None)
+        require(all(marker in binary for marker in (b"WKWebView", b"phrabit:iphone-open", b"phrabitAccountTap",
+                b"com.phrabit.accounts://auth/callback", SYNC_HOST_SHA256.encode(), SYNC_AUTH_SHA256.encode()))
+                and not any(marker in binary for marker in (b"/simulation.js", b"studyTarget",
+                b"com.phrabit.app://auth/callback", b"/guest/capture")) and
+                not re.search(rb"[a-z]{20}\.supabase\.co", binary), "isolated sync bridge")
+    elif version == INTEGRATION_BUILD:
         if team is not None:
             require_integration_host(host)
         require(all(item in binary for item in (b"WKWebView", b"phrabit:iphone-open", b"/simulation.js",
@@ -154,16 +216,17 @@ def inspect(app, version, host, team=None, certificate=None, study_host=None):
         require(all(item in binary for item in (b"WKWebView", b"DCAppAttestService", b"/api/beta/translate")),
                 "pilot components")
     require(not any(item in binary for item in (b"AVAudioRecorder", b"SFSpeechRecognizer", b"api.openai.com",
-            b"generativelanguage.googleapis.com", b"supabase.co", b"x-vercel-protection-bypass")), "pilot isolation")
+            b"generativelanguage.googleapis.com", b"x-vercel-protection-bypass"))
+            and (version == SYNC_BUILD or b"supabase.co" not in binary), "pilot isolation")
     if version == STUDY_BUILD:
         study_digest(host, study_host, signed=team is not None)
         require(all(marker in binary for marker in (b"phrabit:iphone-open", b"phrabitChosen",
                 b"phrabit:study-status", b"studyTarget", b"phrabit:study-interrupted"))
                 and b"/simulation.js" not in binary, "integrated study bridge")
-    if version in (VOICE_BUILD, DAILY_BUILD, STUDY_BUILD):
+    if version in (VOICE_BUILD, DAILY_BUILD, STUDY_BUILD, SYNC_BUILD):
         verify_voice_symbols(app / APP)
-    if version in (DAILY_BUILD, STUDY_BUILD):
-        require(b"phrabit-daily-zh-v1" in binary and
+    if version in (DAILY_BUILD, STUDY_BUILD, SYNC_BUILD):
+        require((version == SYNC_BUILD or b"phrabit-daily-zh-v1" in binary) and
                 all((app / name).is_file() for name in ("Meaning.js", "Quality.js", "StudyNotes.js", "PrivacyInfo.xcprivacy")),
                 "daily resources")
     if team is None:
@@ -179,16 +242,22 @@ def inspect(app, version, host, team=None, certificate=None, study_host=None):
     require(signing_identity(app) == certificate, "certificate")
 
 
-def build_args(temp, version, host, study_host=None):
+def build_args(temp, version, host, study_host=None, sync_auth=None):
+    folder = PILOT
     settings = ["PILOT_PREVIEW_HOST=" + host]
-    if version == STUDY_BUILD:
+    if version == SYNC_BUILD:
+        digest = sync_digest(host, study_host, sync_auth)
+        folder = temp.parent / "sync-only-261" / "TextPilot"
+        settings.extend(["INTEGRATION_PREVIEW_HOST=" + study_host, "STUDY_HOST_DIGEST=" + digest,
+                         "UNIFIED_TEST_AUTH_ORIGIN=" + sync_auth])
+    elif version == STUDY_BUILD:
         digest = study_digest(host, study_host)
         settings.extend(["INTEGRATION_PREVIEW_HOST=" + study_host, "STUDY_HOST_DIGEST=" + digest])
     elif version == INTEGRATION_BUILD:
         if host != MOCK_HOST:
             require_integration_host(host)
         settings = ["PILOT_PREVIEW_HOST=invalid.example", "INTEGRATION_PREVIEW_HOST=" + host]
-    return ["xcodebuild", "-project", PILOT / (APP + ".xcodeproj"), "-scheme", APP, "-configuration", "Release",
+    return ["xcodebuild", "-project", folder / (APP + ".xcodeproj"), "-scheme", APP, "-configuration", "Release",
             "-destination", "generic/platform=iOS", "-derivedDataPath", temp / "derived",
             *settings, "CURRENT_PROJECT_VERSION=" + version]
 
@@ -197,14 +266,17 @@ def archive(temp, version, config, team, uuid):
     bundle = temp / "pilot.xcarchive"
     host = config["host"]
     study_host = config.get("study_host")
+    sync_auth = config.get("sync_auth")
+    if version == SYNC_BUILD:
+        sync_digest(host, study_host, sync_auth, signed=True)
     if version == STUDY_BUILD:
         study_digest(host, study_host, signed=True)
     if version == INTEGRATION_BUILD:
         require_integration_host(host)
-    run(*build_args(temp, version, host, study_host), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
+    run(*build_args(temp, version, host, study_host, sync_auth), "-archivePath", bundle, "CODE_SIGN_STYLE=Manual",
         "CODE_SIGN_IDENTITY=Apple Distribution", "DEVELOPMENT_TEAM=" + team,
         "PROVISIONING_PROFILE_SPECIFIER=" + uuid, "archive", stage="pilot archive")
-    inspect(bundle / "Products/Applications" / (APP + ".app"), version, host, team, config["certificate"], study_host)
+    inspect(bundle / "Products/Applications" / (APP + ".app"), version, host, team, config["certificate"], study_host, sync_auth)
     options = export_options(team, uuid)
     require(options["testFlightInternalTestingOnly"] is True and options["destination"] == "export" and
             options["provisioningProfiles"] == {BUNDLE: uuid}, "internal only")
@@ -219,7 +291,7 @@ def archive(temp, version, config, team, uuid):
     run("ditto", "-x", "-k", packages[0], extracted, stage="inspection")
     apps = list((extracted / "Payload").glob("*.app"))
     require(len(apps) == 1 and apps[0].name == APP + ".app", "single pilot")
-    inspect(apps[0], version, host, team, config["certificate"], study_host)
+    inspect(apps[0], version, host, team, config["certificate"], study_host, sync_auth)
     return packages[0]
 
 
@@ -227,6 +299,7 @@ def main(stage):
     os.umask(0o077)
     require(sys.platform == "darwin", "macOS")
     version = context(os.environ, stage)
+    require(version == SYNC_BUILD, "only sync build may run")
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     package = runner / "terra-pilot.ipa"
     if stage == "clean":
@@ -241,28 +314,24 @@ def main(stage):
         upload(package)
         return
     if stage in ("verify", "project"):
-        spec = {VOICE_BUILD: "voice.yml", DAILY_BUILD: "daily.yml",
-                INTEGRATION_BUILD: "integration.yml", STUDY_BUILD: "study.yml"}.get(version, "project.yml")
-        run("xcodegen", "generate", "--spec", PILOT / spec, "--project", PILOT, stage="pilot project")
+        folder = prepare_sync(runner)
+        run("xcodegen", "generate", "--spec", folder / "study.yml", "--project", folder, stage="sync project")
     if stage == "project":
         return
     with tempfile.TemporaryDirectory(dir=runner) as folder:
         temp = Path(folder)
         if stage == "verify":
-            host = MOCK_HOST if version == INTEGRATION_BUILD else MOCK_API
-            study_host = MOCK_HOST if version == STUDY_BUILD else None
-            run(*build_args(temp, version, host, study_host), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+            run(*build_args(temp, version, DISABLED_HOST, MOCK_HOST, MOCK_AUTH), "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
                 "PROVISIONING_PROFILE_SPECIFIER=", "build", stage="unsigned pilot")
-            inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, host, study_host=study_host)
+            inspect(temp / "derived/Build/Products/Release-iphoneos" / (APP + ".app"), version, DISABLED_HOST,
+                    study_host=MOCK_HOST, sync_auth=MOCK_AUTH)
         elif stage == "sign":
             team = take("APPLE_TEAM_ID")
             config = configuration(take("IOS_TERRA_PILOT_CONFIG"), take("CONFIG_DIGEST"))
-            if version == STUDY_BUILD:
-                config["study_host"] = take("IOS_INTEGRATION_PREVIEW_HOST_251")
-                study_digest(config["host"], config["study_host"], signed=True)
-            if version == INTEGRATION_BUILD:
-                config["host"] = take("IOS_INTEGRATION_PREVIEW_HOST_231")
-                require_integration_host(config["host"])
+            target = json.loads(take("IOS_SYNC_TARGET_261"))
+            require(isinstance(target, dict) and set(target) == {"screen", "auth"}, "sync configuration")
+            config.update(host=DISABLED_HOST, study_host=target["screen"], sync_auth=target["auth"])
+            sync_digest(config["host"], config["study_host"], config["sync_auth"], signed=True)
             os.environ["IOS_ACCOUNTS_PROFILE_BASE64"] = config["profile"]
             sign_pilot_package(temp, package, team, lambda uuid: archive(temp, version, config, team, uuid),
                                verify_profile=lambda profile, owner: validate_profile(profile, owner, config["certificate"]))
