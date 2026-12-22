@@ -36,3 +36,4 @@ test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "25.1"
 test "$(plutil -extract StudyHostDigest raw "$app/Info.plist")" = "$digest"
 test "$(plutil -extract PhrabitIntegrationHost raw "$app/Info.plist")" = "$host"
 test ! -e "$app/embedded.mobileprovision"
+bash ../../../scripts/check-unified.sh
