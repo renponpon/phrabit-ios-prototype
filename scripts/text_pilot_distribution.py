@@ -23,6 +23,7 @@ INTEGRATION_BUILD = "23.1"
 STUDY_BUILD = "25.1"
 SYNC_BUILD = "26.1"
 CANDIDATE_BUILD = "27.1"
+CANDIDATE_RUN = "18"
 CANDIDATE_HOST_SHA256 = "dd041bd8f32c6b74f7e2e7356c24f5b8369b029abce5d6336efdeb307e01289d"
 SYNC_HOST_SHA256 = "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df"
 SYNC_AUTH_SHA256 = "34f9aba9cefba7372e95560573ca702cb13e4ad0b3aed770d52e3096ec8334f5"
@@ -49,13 +50,15 @@ def context(env, stage):
     number, attempt = env["GITHUB_RUN_NUMBER"], env["GITHUB_RUN_ATTEMPT"]
     require(re.fullmatch("[1-9][0-9]{0,2}", number) and re.fullmatch("[1-9][0-9]?", attempt), "run number")
     require(int(number) >= FIRST_UPLOAD_RUN, "pre-upload run")
-    version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
     if int(number) >= 17 or env.get("INTEGRATION_PILOT") == CANDIDATE_BUILD or "IOS_CANDIDATE_TARGET_271" in env:
-        require(version == CANDIDATE_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
+        require(number == CANDIDATE_RUN and attempt == "1" and env.get("INTEGRATION_PILOT") == CANDIDATE_BUILD
+                and not env.get("VOICE_PILOT")
                 and not any(key.startswith(("IOS_INTEGRATION_PREVIEW_HOST_", "IOS_SYNC_TARGET_")) for key in env)
                 and (stage == "sign" or not {"IOS_CANDIDATE_TARGET_271", "IOS_TERRA_PILOT_CONFIG"}.intersection(env)),
                 "candidate build not approved")
-    elif int(number) >= 16 or env.get("INTEGRATION_PILOT") == SYNC_BUILD:
+        return CANDIDATE_BUILD
+    version = str(12 + int(number) - FIRST_UPLOAD_RUN) + "." + attempt
+    if int(number) >= 16 or env.get("INTEGRATION_PILOT") == SYNC_BUILD:
         require(version == SYNC_BUILD == env.get("INTEGRATION_PILOT") and not env.get("VOICE_PILOT")
                 and not any(key.startswith("IOS_INTEGRATION_PREVIEW_HOST_") for key in env)
                 and (stage == "sign" or "IOS_SYNC_TARGET_261" not in env), "sync build not approved")
