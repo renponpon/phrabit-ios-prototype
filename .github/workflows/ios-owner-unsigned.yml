@@ -1,0 +1,53 @@
+name: Owner study 28.1 - unsigned only
+on:
+  push:
+    branches: [verify/owner-28-1]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'renponpon/phrabit-ios-prototype' && github.event.repository.private == false && github.ref == 'refs/heads/verify/owner-28-1'
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify application and account boundary
+        run: |
+          set -euo pipefail
+          node --test scripts/text-pilot.test.mjs scripts/offline-beta.test.mjs scripts/daily-startup.test.mjs scripts/offline-pinyin.test.mjs
+          bash scripts/check-speech-replay.sh
+          stage="$(node scripts/prepare-owner-unsigned.mjs)"
+          cd "$stage/TextPilot"
+          plutil -lint TextPilot.entitlements
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.applesignin:0' TextPilot.entitlements)" = Default
+          xcrun swiftc -frontend -parse -D PHRABIT_INTEGRATED_STUDY OriginalAccountBridge.swift
+          echo "OWNER_PILOT=$stage/TextPilot" >> "$GITHUB_ENV"
+      - name: Build without signing or network configuration
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          cd "$OWNER_PILOT"
+          xcodegen generate --spec study.yml
+          derived="$RUNNER_TEMP/unsigned-owner-28"
+          xcodebuild -project PhrabitTextPilot.xcodeproj -scheme PhrabitTextPilot -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO PROVISIONING_PROFILE_SPECIFIER= \
+            INTEGRATION_PREVIEW_HOST=invalid.example STUDY_HOST_DIGEST=disabled UNIFIED_API_HOST=invalid.example \
+            UNIFIED_TEST_AUTH_ORIGIN=https://invalid.example PILOT_PREVIEW_HOST=invalid.example build
+          app="$derived/Build/Products/Release-iphoneos/PhrabitTextPilot.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.phrabit.accounts
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "28.1"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Info.plist")" = com.phrabit.accounts
+          for key in PhrabitTabsOrigin PhrabitGuestAPIOrigin PhrabitTabsAuthOrigin; do
+            test "$(plutil -extract "$key" raw "$app/Info.plist")" = https://invalid.example
+          done
+          test "$(plutil -extract PhrabitTextPilotHost raw "$app/Info.plist")" = invalid.example
+          test ! -e "$app/_CodeSignature"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/PlugIns"
+          echo "PASS 28.1 unsigned, accounts only, disabled hosts"
