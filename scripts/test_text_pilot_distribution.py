@@ -297,23 +297,100 @@ class TextPilotDistributionTests(unittest.TestCase):
                 with self.subTest(forbidden=forbidden), self.assertRaises(PilotError):
                     inspect()
 
+    def test_candidate_first_attempt_and_sign_only_configuration(self):
+        current = dict(self.env, GITHUB_RUN_NUMBER="17", INTEGRATION_PILOT="27.1")
+        for stage in ("verify", "project", "sign", "upload", "clean"):
+            self.assertEqual(pilot.context(current, stage), "27.1")
+            for key in ("IOS_CANDIDATE_TARGET_271", "IOS_TERRA_PILOT_CONFIG"):
+                if stage == "sign":
+                    self.assertEqual(pilot.context({**current, key:"fixture"}, stage), "27.1")
+                else:
+                    with self.assertRaises(PilotError):
+                        pilot.context({**current, key:"fixture"}, stage)
+        for invalid in ({"OWNER_ONLY":"false"}, {"GITHUB_RUN_NUMBER":"16"}, {"GITHUB_RUN_NUMBER":"18"},
+                        {"GITHUB_RUN_ATTEMPT":"2"}, {"INTEGRATION_PILOT":"26.1"}, {"INTEGRATION_PILOT":"42.1"},
+                        {"VOICE_PILOT":"22.1"}, {"IOS_SYNC_TARGET_261":"old"}, {"IOS_INTEGRATION_PREVIEW_HOST_251":"old"}):
+            with self.subTest(invalid=invalid), self.assertRaises(PilotError):
+                pilot.context({**current, **invalid}, "sign")
+
+    def test_candidate_requires_all_three_pins(self):
+        fixture = (pilot.MOCK_API, pilot.MOCK_HOST, pilot.MOCK_AUTH)
+        args = pilot.build_args(Path("fixture/temp"), "27.1", *fixture)
+        self.assertEqual(args[2], Path("fixture/candidate-271/TextPilot/PhrabitTextPilot.xcodeproj"))
+        self.assertIn("PILOT_PREVIEW_HOST=" + pilot.MOCK_API, args)
+        with self.assertRaises(PilotError):
+            pilot.sync_digest(*fixture, signed=True, candidate=True)
+        screen = pilot.MOCK_HOST.replace("synthetic", "synthetic271")
+        api = pilot.MOCK_API.replace("synthetic", "synthetic271")
+        project = "a"*20
+        auth = "https://" + project + ".supabase.co"
+        def digest(value):
+            return hashlib.sha256(value.encode()).hexdigest()
+        with patch.object(pilot, "CANDIDATE_HOST_SHA256", digest(screen)), \
+                patch.object(pilot, "STUDY_API_SHA256", digest(api)), \
+                patch.object(pilot, "SYNC_AUTH_SHA256", digest(project)):
+            self.assertEqual(pilot.sync_digest(api, screen, auth, signed=True, candidate=True), digest(screen))
+            for invalid in ((pilot.DISABLED_HOST, screen, auth), (pilot.MOCK_API, screen, auth),
+                            (api, pilot.MOCK_HOST, auth), (api, screen, auth + "/"), (api, screen, pilot.MOCK_AUTH),
+                            (api, screen, auth.replace(project, "b"*20))):
+                with self.subTest(invalid=invalid), self.assertRaises(PilotError):
+                    pilot.sync_digest(*invalid, signed=True, candidate=True)
+
+    def test_candidate_binary_and_consent(self):
+        origin = "https://" + pilot.MOCK_HOST
+        info = dict(CFBundleIdentifier=pilot.BUNDLE, CFBundleExecutable=pilot.APP, UIDeviceFamily=[1],
+                    CFBundleVersion="27.1", CFBundleShortVersionString="0.1.0", MinimumOSVersion="27.0",
+                    CFBundleURLTypes=[{"CFBundleURLSchemes": [pilot.BUNDLE]}], CFBundleDisplayName="Phrabit β",
+                    PhrabitIntegrationHost=pilot.MOCK_HOST, PhrabitTextPilotHost=pilot.MOCK_API,
+                    StudyHostDigest=hashlib.sha256(pilot.MOCK_HOST.encode()).hexdigest(),
+                    PhrabitTabsOrigin=origin, PhrabitGuestAPIOrigin=origin, PhrabitTabsAuthOrigin=pilot.MOCK_AUTH,
+                    NSMicrophoneUsageDescription="最長14.8秒の音声を端末内で文字にします。音声は保存・送信しません。Terra翻訳時は確認した文章をOpenAIに、同意後の解説生成時は原文・訳文・読みをGoogle Geminiに送ります。",
+                    NSSpeechRecognitionUsageDescription="端末内だけで日本語の音声を認識します。途中の認識結果は送りません。")
+        for key, value in (("CFBundleIdentifier", "com.phrabit.app"), ("PhrabitTextPilotHost", pilot.DISABLED_HOST),
+                           ("NSMicrophoneUsageDescription", "OpenAI"), ("PhrabitTabsAuthOrigin", origin),
+                           ("StudyHostDigest", pilot.SYNC_HOST_SHA256), ("NSAppTransportSecurity", {})):
+            with self.subTest(key=key), self.assertRaises(PilotError):
+                pilot.check_info({**info,key:value}, "27.1", pilot.MOCK_API, pilot.MOCK_HOST, pilot.MOCK_AUTH)
+        with tempfile.TemporaryDirectory() as directory, patch.object(pilot, "verify_voice_symbols") as symbols:
+            app = Path(directory)
+            (app / "Info.plist").write_bytes(plistlib.dumps(info))
+            for name in ("PrivacyInfo.xcprivacy", "Meaning.js", "Quality.js", "StudyNotes.js"):
+                (app / name).touch()
+            binary = (b"WKWebView phrabit:iphone-open phrabitAccountTap com.phrabit.accounts://auth/callback "
+                      b"DCAppAttestService /api/beta/translate X-Phrabit-Build phrabit-daily-zh-v1 "
+                      + pilot.CANDIDATE_HOST_SHA256.encode() + pilot.SYNC_AUTH_SHA256.encode())
+            def inspect(team=None):
+                pilot.inspect(app, "27.1", pilot.MOCK_API, team, study_host=pilot.MOCK_HOST, sync_auth=pilot.MOCK_AUTH)
+            (app / pilot.APP).write_bytes(binary)
+            inspect()
+            symbols.assert_called_once_with(app / pilot.APP)
+            with self.assertRaises(PilotError):
+                inspect("T123456789")
+            for invalid in (binary.replace(b"DCAppAttestService", b""), binary.replace(b"X-Phrabit-Build", b""),
+                            binary + b"studyTarget", binary + b"api.openai.com", binary + b"/guest/capture",
+                            binary.replace(pilot.CANDIDATE_HOST_SHA256.encode(), pilot.SYNC_HOST_SHA256.encode())):
+                (app / pilot.APP).write_bytes(invalid)
+                with self.assertRaises(PilotError):
+                    inspect()
+
     def test_no_other_secrets_or_distribution(self):
         root = Path(__file__).resolve().parents[1]
         flow = (root / ".github/workflows/ios-text-pilot-internal.yml").read_text(encoding="utf-8")
         before, internal = flow.split("  internal:\n")
         self.assertNotIn("secrets.", before)
-        self.assertIn('INTEGRATION_PILOT: "26.1"', before)
+        self.assertIn('INTEGRATION_PILOT: "27.1"', before)
         self.assertIn("integrated-study.test.mjs", before)
         self.assertNotIn("VOICE_PILOT:", before)
         self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_231", flow)
         self.assertNotIn("IOS_INTEGRATION_PREVIEW_HOST_251", flow)
-        self.assertNotIn("IOS_SYNC_TARGET_261", before)
-        self.assertEqual(internal.count("secrets.IOS_SYNC_TARGET_261"), 1)
+        self.assertNotIn("IOS_SYNC_TARGET_261", flow)
+        self.assertNotIn("IOS_CANDIDATE_TARGET_271", before)
+        self.assertEqual(internal.count("secrets.IOS_CANDIDATE_TARGET_271"), 1)
         self.assertIn("environment: ios-testflight", internal)
         self.assertIn("needs: verify", internal)
         self.assertEqual(internal.count("node scripts/offline-owner.mjs"), 2)
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", internal)), {
-            "IOS_TERRA_PILOT_CONFIG", "IOS_SYNC_TARGET_261", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
+            "IOS_TERRA_PILOT_CONFIG", "IOS_CANDIDATE_TARGET_271", "APPLE_TEAM_ID", "IOS_SIGNING_CERTIFICATE_BASE64",
             "IOS_SIGNING_CERTIFICATE_PASSWORD", "ASC_PRIVATE_KEY_BASE64", "ASC_KEY_ID", "ASC_ISSUER_ID",
         })
         self.assertNotIn("upload-artifact", flow)

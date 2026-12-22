@@ -29,7 +29,7 @@ const candidate = process.argv[2] === "--candidate";
 const pinned = syncOnly || candidate;
 assert.equal(process.argv.length, pinned ? 3 : 2);
 const version = candidate ? "27.1" : "26.1";
-const screenDigest = candidate ? "958f38ca16b2af3fec1ad0c054ae48c77772e407ae2c9608ef4a7fde956249c7" :
+const screenDigest = candidate ? "dd041bd8f32c6b74f7e2e7356c24f5b8369b029abce5d6336efdeb307e01289d" :
   "b968ce40fb85e9feed9480c83d6d10d5837baddbc3c7a3e90eba8492df1c48df";
 const projectDigest = "34f9aba9cefba7372e95560573ca702cb13e4ad0b3aed770d52e3096ec8334f5";
 const stage = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "phrabit-unified-"));
