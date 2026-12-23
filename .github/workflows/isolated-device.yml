@@ -1,0 +1,60 @@
+name: Original Phrabit - isolated device check
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed full commit to build
+        required: true
+        type: string
+      confirm_unsigned:
+        description: Public repository and included standard runner verified
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ github.run_attempt == 1 && github.actor == 'renponpon' && inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare tools on the standard Mac
+        run: |
+          set -euo pipefail
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+      - name: Reconstruct the isolated target with a plain launch marker
+        run: python3 -I -B scripts/isolated_device.py stage
+      - name: Test original code and build without signing
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/PhrabitCapture"
+          swift test --package-path Core
+          swift test --package-path GuestAttest
+          xcodegen generate --spec guest-tabs.yml
+          for platform in Device Simulator; do
+            target='generic/platform=iOS'
+            if [[ "$platform" == Simulator ]]; then target='generic/platform=iOS Simulator'; fi
+            log="$RUNNER_TEMP/$platform.log"
+            if ! xcodebuild -quiet -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release \
+              -destination "$target" -derivedDataPath "$RUNNER_TEMP/$platform" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$log" 2>&1; then
+              grep -E 'error:|BUILD FAILED|warning:' "$log" | cut -c1-260 | head -40
+              exit 1
+            fi
+            if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then exit 1; fi
+            echo "Unsigned $platform build succeeded"
+          done
+      - name: Verify both identities and test actual WebKit launch
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/isolated_device.py verify
+          python3 -I -B scripts/isolated_device.py launch
