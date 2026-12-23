@@ -133,7 +133,7 @@ def controller(text):
         }
         return false;
         """
-        webView.callAsyncJavaScript(probe, arguments: [:], in: nil, contentWorld: .page) { outcome in
+        webView.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .page) { outcome in
             if case let .success(result) = outcome, result as? Bool == true {
                 let marker = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-ready")
                 try? Data("ready".utf8).write(to: marker, options: .atomic)
