@@ -16,11 +16,18 @@ on:
         required: true
         default: false
         type: boolean
+      reuse_verified_sample:
+        description: Accept only the pinned completed checks for the identical isolated app
+        type: boolean
+        default: false
+concurrency:
+  group: isolated-device-internal-1
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   verify:
-    if: ${{ github.run_attempt == 1 && github.actor == 'renponpon' && inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    if: ${{ !inputs.reuse_verified_sample && github.run_attempt == 1 && github.actor == 'renponpon' && inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
     runs-on: xcode-27
     timeout-minutes: 48
     env:
@@ -35,7 +42,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
-          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen || { sleep 10; brew install xcodegen; }
+          fi
       - name: Read temporary sample pair 1
         env:
           SAMPLE_0: ${{ secrets.PB_CHECK_32DE96D4024F_0 }}
@@ -117,10 +126,84 @@ jobs:
           rm -f "$RUNNER_TEMP/private.page" "$RUNNER_TEMP/PhrabitCapture/check-32de96d4024f.html"
           rm -f "$RUNNER_TEMP"/{Device,Simulator}/Build/Products/Release-*/PhrabitCapture.app/check-32de96d4024f.html
 
+  reuse:
+    if: ${{ inputs.reuse_verified_sample && inputs.owner_only && github.run_attempt == 1 && github.actor == 'renponpon' && inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate prior unsigned Mac checks for unchanged sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timedelta, timezone
+
+          def require(condition, detail):
+              if not condition:
+                  raise SystemExit(detail)
+
+          def read(*command):
+              return subprocess.check_output(command, text=True).strip()
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          head = os.environ["GITHUB_SHA"]
+          verified = "7076d869f07177df5a22e367b5ae1b900ca8e118"
+          workflow = ".github/workflows/isolated-device.yml"
+          endpoint = f"repos/{repo}/actions/runs/51281686900"
+          require(read("git", "rev-list", "--parents", "-1", "HEAD").split() == [head, verified],
+                  "Not the reviewed workflow-only successor")
+          require(read("git", "diff", "--no-renames", "--name-only", verified, head) == workflow,
+                  "App, sample packaging or signing code changed: run full verification")
+          run = json.loads(read("gh", "api", endpoint))
+          require(run["head_sha"] == verified and run["head_branch"] == "main"
+                  and run["head_repository"]["full_name"] == repo and run["path"] == workflow
+                  and run["workflow_id"] == 464810394 and run["event"] == "workflow_dispatch"
+                  and run["actor"]["login"] == run["triggering_actor"]["login"] == "renponpon"
+                  and run["run_attempt"] == 1 and run["status"] == "completed"
+                  and run["conclusion"] == "cancelled", "Unrecognized previous run")
+          jobs = json.loads(read("gh", "api", endpoint + "/attempts/1/jobs"))
+          require(jobs["total_count"] == len(jobs["jobs"]) == 2, "Unexpected jobs")
+          check, unused = sorted(jobs["jobs"], key=lambda job: job["id"])
+          require(unused["id"] == 158431106456 and unused["conclusion"] == "cancelled"
+                  and unused["runner_id"] in (None, 0) and unused["steps"] == [],
+                  "Prior signing job was not idle")
+          require(check["id"] == 158410687399 and check["name"] == "verify"
+                  and check["head_sha"] == verified and check["labels"] == ["xcode-27"]
+                  and check["status"] == "completed" and check["conclusion"] == "success",
+                  "No successful standard Mac verification")
+          steps = check["steps"]
+          require(len(steps) == 14 and all(step["conclusion"] == "success" for step in steps)
+                  and [step["name"] for step in steps[8:12]] == [
+                      "Verify private sample and prepare isolated target",
+                      "Test original code and build without signing",
+                      "Verify both identities and test actual WebKit launch",
+                      "Remove temporary sample files",
+                  ], "Missing or incomplete device checks")
+          age = datetime.now(timezone.utc) - datetime.fromisoformat(check["completed_at"].replace("Z", "+00:00"))
+          require(timedelta(0) <= age <= timedelta(hours=72), "Verification expired: run full verification")
+          print("Verified exact app, staging code and completed unsigned Mac checks; owner review still required")
+
   owner:
     name: Owner approval - sign isolated sample and send only to internal TestFlight
-    needs: verify
-    if: ${{ needs.verify.result == 'success' && inputs.owner_only && github.run_attempt == 1 && github.actor == 'renponpon' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit && github.repository == 'renponpon/phrabit-ios-prototype' && github.event.repository.private == false }}
+    needs: [verify, reuse]
+    if: >-
+      ${{ !cancelled() && inputs.owner_only && inputs.confirm_unsigned &&
+          github.run_attempt == 1 && github.actor == 'renponpon' && github.ref == 'refs/heads/main' &&
+          github.sha == inputs.expected_commit && github.repository == 'renponpon/phrabit-ios-prototype' &&
+          github.event.repository.private == false &&
+          ((inputs.reuse_verified_sample && needs.reuse.result == 'success' && needs.verify.result == 'skipped') ||
+           (!inputs.reuse_verified_sample && needs.verify.result == 'success' && needs.reuse.result == 'skipped')) }}
     environment: ios-testflight
     runs-on: xcode-27
     timeout-minutes: 38
@@ -136,7 +219,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
-          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen || { sleep 10; brew install xcodegen; }
+          fi
       - name: Read temporary sample pair 1
         env:
           SAMPLE_0: ${{ secrets.PB_CHECK_32DE96D4024F_0 }}
