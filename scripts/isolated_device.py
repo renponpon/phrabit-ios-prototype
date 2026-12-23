@@ -279,6 +279,13 @@ PROFILE_NAMES = {APP: "Phrabit Device Check 0C618A72", APP + ".control": "Phrabi
 
 def protected_run(*command, purpose, cwd=None, input_bytes=None):
     result = subprocess.run(command, input=input_bytes, cwd=cwd, capture_output=True, timeout=900)
+    if result.returncode and command[0] == "xcodebuild":
+        diagnostic = (result.stdout + result.stderr).lower()
+        categories = (b"conflicting provisioning settings", b"provisioning profile", b"signing certificate",
+                      b"requires a development team", b"code signing", b"errsecinternalcomponent", b"entitlements",
+                      b"resolve package", b"swiftcompile", b"validateembeddedbinary", b"no space left")
+        summary = ", ".join(item.decode() for item in categories if item in diagnostic)
+        raise ValueError(f"{purpose} ({result.returncode}): {summary or 'unclassified'}")
     require(result.returncode == 0, purpose)
     return result.stdout
 
@@ -323,8 +330,10 @@ def verify_signed(bundle, team, assignments):
                                               purpose="Missing embedded profile"))
         verify_isolated_profile(profile, identifier, team, datetime.now(timezone.utc).replace(tzinfo=None))
         require(profile["UUID"] == assignments[identifier], "Unexpected embedded profile")
-        grants = plistlib.loads(protected_run("codesign", "-d", "--entitlements", ":-", item,
-                                             purpose="Missing signed identity"))
+        with tempfile.TemporaryDirectory() as temp:
+            signed = Path(temp) / "signed.plist"
+            protected_run("codesign", "-d", "--xml", "--entitlements", signed, item, purpose="Missing signed identity")
+            grants = plistlib.loads(signed.read_bytes())
         identity = team + "." + identifier
         require(grants.get("application-identifier") == identity
                 and grants.get("com.apple.developer.team-identifier") == team
@@ -335,19 +344,54 @@ def verify_signed(bundle, team, assignments):
                 "Unexpected signed services")
 
 
-def export_internal(root, folder, team, assignments):
+def effective_settings(root, team, assignments):
+    errors = set()
+    for identifier, target in ((APP, "PhrabitCapture"), (APP + ".control", "PhrabitCaptureControl")):
+        entries = json.loads(protected_run("xcodebuild", "-project", "PhrabitCapture.xcodeproj", "-target", target,
+                                           "-configuration", "Release", "-sdk", "iphoneos", "-showBuildSettings",
+                                           "-json", cwd=root, purpose="Cannot resolve device settings"))
+        selected, = [entry["buildSettings"] for entry in entries if entry["target"] == target]
+        expected = {"CODE_SIGN_STYLE": "Manual", "CODE_SIGN_IDENTITY": "Apple Distribution",
+                    "PRODUCT_BUNDLE_IDENTIFIER": identifier, "DEVELOPMENT_TEAM": team,
+                    "PROVISIONING_PROFILE_SPECIFIER": assignments[identifier]}
+        errors.update(target + ":" + key for key, value in expected.items() if selected.get(key) != value)
+    return sorted(errors)
+
+
+def prepare_signing(root, team, assignments, *, rehearsal=False):
+    require(set(assignments) == set(PROFILE_NAMES) and len(set(assignments.values())) == 2, "Profile pairing")
     spec = root / "guest-tabs.yml"
-    contents = substitute(spec.read_text(), "    CODE_SIGNING_ALLOWED: NO\n    CODE_SIGNING_REQUIRED: NO",
-                          "    CODE_SIGN_STYLE: Manual\n    DEVELOPMENT_TEAM: " + team +
-                          "\n    CODE_SIGN_IDENTITY: Apple Distribution")
-    for identifier, uuid in assignments.items():
-        line = "        PRODUCT_BUNDLE_IDENTIFIER: " + identifier + "\n"
-        contents = substitute(contents, line, line + "        PROVISIONING_PROFILE_SPECIFIER: " + uuid + "\n")
-    spec.write_text(contents)
-    protected_run("xcodegen", "generate", "--spec", spec, cwd=root, purpose="Project preparation failed")
+    original = spec.read_text()
+    base = ["CODE_SIGN_STYLE: Manual", "DEVELOPMENT_TEAM: " + team, "CODE_SIGN_IDENTITY: Apple Distribution"]
+
+    def generate(pin_targets):
+        distribution = base + ['"CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution'] if pin_targets else base
+        contents = substitute(original, "    CODE_SIGNING_ALLOWED: NO\n    CODE_SIGNING_REQUIRED: NO\n",
+                              "".join("    " + setting + "\n" for setting in distribution))
+        for identifier, uuid in assignments.items():
+            line = "        PRODUCT_BUNDLE_IDENTIFIER: " + identifier + "\n"
+            settings = ["PROVISIONING_PROFILE_SPECIFIER: " + uuid]
+            if pin_targets:
+                settings.extend(distribution)
+            contents = substitute(contents, line, line + "".join("        " + setting + "\n" for setting in settings))
+        spec.write_text(contents)
+        protected_run("xcodegen", "generate", "--spec", spec, cwd=root, purpose="Project preparation failed")
+        return effective_settings(root, team, assignments)
+
+    if rehearsal:
+        require(os.getenv("GITHUB_JOB") == "verify" and team == "SYNTHETIC0", "Unsigned checks only")
+        print("Previous device setting mismatches:", generate(False))
+    errors = generate(True)
+    require(not errors, "Unexpected device settings: " + ", ".join(errors))
+    print("PASS: manual distribution identity and separate profiles resolved for both targets")
+
+
+def export_internal(root, folder, team, assignments):
+    prepare_signing(root, team, assignments)
     archive = folder / "Device.xcarchive"
     protected_run("xcodebuild", "-quiet", "-project", "PhrabitCapture.xcodeproj", "-scheme", "PhrabitCapture",
                   "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", archive,
+                  "-derivedDataPath", folder / "DerivedData", "OTHER_CODE_SIGN_FLAGS=--keychain " + str(folder / "check.keychain-db"),
                   "archive", cwd=root, purpose="Isolated archive failed")
     verify_signed(archive / "Products/Applications/PhrabitCapture.app", team, assignments)
     options = dict(method="app-store-connect", destination="export", teamID=team, signingStyle="manual",
@@ -404,12 +448,17 @@ def sign(root):
         protected_run("security", "create-keychain", "-p", unlock, keychain, purpose="Create keychain")
         cleanup.callback(protected_run, "security", "delete-keychain", keychain, purpose="Keychain cleanup")
         cleanup.callback(protected_run, "security", "list-keychains", "-d", "user", "-s", *previous, purpose="Restore")
+        protected_run("security", "set-keychain-settings", "-lut", "2280", keychain, purpose="Temporary keychain lifetime")
         protected_run("security", "unlock-keychain", "-p", unlock, keychain, purpose="Unlock keychain")
         protected_run("security", "import", cert, "-P", password, "-k", keychain, "-T", "/usr/bin/codesign",
                       "-T", "/usr/bin/security", purpose="Certificate import")
         protected_run("security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-k", unlock,
                       keychain, purpose="Signing permissions")
         protected_run("security", "list-keychains", "-d", "user", "-s", keychain, *previous, purpose="Search list")
+        identities = protected_run("security", "find-identity", "-v", "-p", "codesigning", keychain,
+                                   purpose="Cannot inspect temporary signing identity")
+        require(b"1 valid identities found" in identities and b"Apple Distribution:" in identities,
+                "Expected one distribution identity")
         export_internal(root, folder, team, assignments)
     print("PASS: isolated app and control signed for internal testing only")
 
@@ -437,6 +486,8 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["verify"]:
         verify_bundle(root.parent / "Device/Build/Products/Release-iphoneos/PhrabitCapture.app")
         print("PASS: unsigned app and control, separate identifiers, no login routes, no configured hosts")
+        prepare_signing(root, "SYNTHETIC0", {APP: "10000000-0000-0000-0000-000000000000",
+                                            APP + ".control": "20000000-0000-0000-0000-000000000000"}, rehearsal=True)
     elif sys.argv[1:] == ["launch"]:
         product = root.parent / "Simulator/Build/Products/Release-iphonesimulator/PhrabitCapture.app"
         verify_bundle(product)
