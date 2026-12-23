@@ -1,0 +1,56 @@
+name: Original Phrabit in existing owner slot (unsigned only)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed full commit to build
+        required: true
+        type: string
+      confirm_unsigned:
+        description: Public repository and included standard runner verified
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recreate the original target in a disposable directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+          staging="$(mktemp -d "$RUNNER_TEMP/owner.XXXXXXXX")"
+          python3 -B scripts/original_owner_unsigned.py stage "$staging/source"
+          echo "ORIGINAL_APP=$staging/source/native/ios/PhrabitCapture" >> "$GITHUB_ENV"
+      - name: Test core and device checks, build without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ORIGINAL_APP"
+          swift test --package-path Core
+          swift test --package-path GuestAttest
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          xcodegen generate --spec guest-tabs.yml
+          log="$RUNNER_TEMP/OriginalBuild.log"
+          xcodebuild -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/OriginalDerived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$log"
+          test -s "$log"
+          if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then
+            echo "Unexpected Swift warning in the original app"
+            exit 1
+          fi
+          app="$RUNNER_TEMP/OriginalDerived/Build/Products/Release-iphoneos/PhrabitCapture.app"
+          python3 -B "$GITHUB_WORKSPACE/scripts/original_owner_unsigned.py" verify "$app"
