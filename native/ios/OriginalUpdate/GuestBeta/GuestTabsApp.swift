@@ -298,15 +298,16 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         guard let config, input != nil, inputSettings, active, page.ready, !loggingIn else { return }
         disconnect()
         let token = inputGeneration
+        let check = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore, consent: { [weak self] in
+            self?.inputGeneration == token && self?.active == true && self?.loggingIn == false
+        }, exchange: config.exchange)
+        let networkAvailable: () -> Bool = { [weak self] in self?.canUseTerra == true }
         Task {
-            let check = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore, consent: { [weak self] in
-                self?.inputGeneration == token && self?.active == true && self?.loggingIn == false
-            }, exchange: config.exchange)
             do {
                 let key = try await check.prepareWithoutAudio(allowEnrollment: false)
                 guard inputGeneration == token, active, !loggingIn, page.ready else { page.close(); return }
                 UserDefaults.standard.set(try config.betaConsentMarker(for: key), forKey: consentKey)
-                connection = DailyConnection(browser: page) { [weak self] in self?.canUseTerra == true }
+                connection = DailyConnection(browser: page, networkAvailable: networkAvailable)
                 refreshInput()
             } catch {
                 page.close()
@@ -473,12 +474,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
             }
             let identifier = UUID()
             explanationID = identifier
+            let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
+                                              consent: { [weak self] in
+                self?.explanationID == identifier && self?.explanationAvailable == true
+            }, exchange: config.exchange)
             Task {
                 defer { if explanationID == identifier { explanationID = nil } }
-                let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
-                                                  consent: { [weak self] in
-                    self?.explanationID == identifier && self?.explanationAvailable == true
-                }, exchange: config.exchange)
                 do {
                     let proof = try await client.explanationProof(accountId: accountId, body: body)
                     guard explanationID == identifier, explanationAvailable else { throw CancellationError() }
@@ -611,12 +612,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
     func verifyKey() {
         guard let identifier = operation, active, onTranslationTab, let config, task == nil else { cancel(); return }
         verifying = true
+        let client = GuestBetaTranslation(provider: AppleGuestAttest(),
+                                          store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
+                                          consent: { [weak self] in
+            self?.operation == identifier && self?.onTranslationTab == true
+        }, exchange: config.exchange)
         task = Task {
-            let client = GuestBetaTranslation(provider: AppleGuestAttest(),
-                                              store: KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe),
-                                              consent: { [weak self] in
-                self?.operation == identifier && self?.onTranslationTab == true
-            }, exchange: config.exchange)
             let result: String
             do {
                 try await client.verifyExistingKey()
@@ -643,11 +644,11 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         UserDefaults.standard.set(config.api.absoluteString, forKey: consentKey)
         start()
         #else
+        let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
+                                          consent: { [weak self] in
+            self?.operation == identifier && self?.onTranslationTab == true
+        }, exchange: config.exchange)
         task = Task {
-            let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
-                                              consent: { [weak self] in
-                self?.operation == identifier && self?.onTranslationTab == true
-            }, exchange: config.exchange)
             do {
                 let key = try await client.prepareWithoutAudio()
                 guard operation == identifier, onTranslationTab, !Task.isCancelled else { return }
@@ -714,6 +715,12 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
         }
         let duration = recorder.completedDurationMilliseconds
         emit("sending")
+        #if !PHRABIT_GUEST_OWNER_VOICE
+        let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
+                                          consent: { [weak self] in
+            self?.operation == identifier && self?.consent == true && self?.onTranslationTab == true
+        }, exchange: config.exchange)
+        #endif
         task = Task {
             #if PHRABIT_GUEST_OWNER_VOICE
             guard operation == identifier, consent, onTranslationTab, !Task.isCancelled else { return }
@@ -734,10 +741,6 @@ private final class GuestTabsController: NSObject, ObservableObject, WKNavigatio
                 if operation == identifier { cancel("音声翻訳を完了できませんでした。再送せず試験枠を確認してください。") }
             }
             #else
-            let client = GuestBetaTranslation(provider: AppleGuestAttest(), store: betaStore,
-                                              consent: { [weak self] in
-                self?.operation == identifier && self?.consent == true && self?.onTranslationTab == true
-            }, exchange: config.exchange)
             do {
                 let result = try await client.submitStoppedRecording(data, milliseconds: duration, target: target, sessionID: identifier)
                 guard operation == identifier else { return }

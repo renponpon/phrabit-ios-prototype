@@ -48,11 +48,31 @@ jobs:
           swift test --package-path GuestAttest
           if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
           xcodegen generate --spec guest-tabs.yml
+          log="$RUNNER_TEMP/OriginalBuild.log"
           xcodebuild -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/OriginalDerived" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$log"
+          test -s "$log"
+          if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then
+            echo "Unexpected Swift warning in the original app"
+            exit 1
+          fi
           app="$RUNNER_TEMP/OriginalDerived/Build/Products/Release-iphoneos/PhrabitCapture.app"
-          test -f "$app/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.phrabit.app
-          test ! -e "$app/embedded.mobileprovision"
-          test ! -d "$app/_CodeSignature"
+          control="$app/PlugIns/PhrabitCaptureControl.appex"
+          for bundle in "$app" "$control"; do
+            test -f "$bundle/Info.plist"
+            test ! -e "$bundle/embedded.mobileprovision"
+            test ! -d "$bundle/_CodeSignature"
+          done
+          python3 - "$app/Info.plist" "$control/Info.plist" <<'PY'
+          import plistlib
+          import sys
+          from pathlib import Path
+          app, control = [plistlib.loads(Path(name).read_bytes()) for name in sys.argv[1:]]
+          if app.get("CFBundleIdentifier") != "com.phrabit.app" or control.get("CFBundleIdentifier") != "com.phrabit.app.control":
+              raise SystemExit("Unexpected app or control identifier")
+          for key in ("PhrabitTabsOrigin", "PhrabitGuestAPIOrigin", "PhrabitTabsAuthOrigin", "PhrabitTextPilotHost", "PhrabitOriginalBuild"):
+              if app.get(key, "") != "":
+                  raise SystemExit("This check must not have a configured endpoint or allowed build")
+          print("Unsigned app and control verified; all five connection settings disabled.")
+          PY
