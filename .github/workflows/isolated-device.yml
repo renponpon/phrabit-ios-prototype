@@ -36,6 +36,8 @@ jobs:
       - name: Test original code and build without signing
         run: |
           set -euo pipefail
+          python3 -I -B scripts/isolated_device.py boot &
+          phone_start=$!
           cd "$RUNNER_TEMP/PhrabitCapture"
           swift test --package-path Core
           swift test --package-path GuestAttest
@@ -53,6 +55,7 @@ jobs:
             if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then exit 1; fi
             echo "Unsigned $platform build succeeded"
           done
+          wait "$phone_start"
       - name: Verify both identities and test actual WebKit launch
         run: |
           set -euo pipefail

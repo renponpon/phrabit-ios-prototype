@@ -183,33 +183,41 @@ def stage(repo, destination):
 
 
 
-def simulator(product):
-    def sim(*args):
-        return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=150).strip()
+def sim(*args, timeout=150):
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
+
+def prepare_phone(root):
     devices = json.loads(sim("list", "devices", "available", "-j"))["devices"]
-    phones = [(runtime, device["udid"]) for runtime, group in devices.items()
+    phones = [(runtime, device["name"], device["udid"]) for runtime, group in devices.items()
               if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 18
               for device in group if device["name"].startswith("iPhone") and device["state"] == "Shutdown"]
     require(phones, "No compatible preinstalled simulator")
-    runtime, phone = max(phones)
-    print("Checking simulator", runtime, flush=True)
-    sim("boot", phone)
+    runtime, model, phone = max(phones, key=lambda entry: (
+        "-iPhone" not in entry[0], entry[0], "Pro" not in entry[1], "Max" not in entry[1]))
+    print("Starting simulator before compilation:", runtime, model, flush=True)
+    sim("boot", phone, timeout=360)
+    (root / "phone-id").write_text(phone, encoding="ascii")
+
+
+def simulator(product, root):
+    phone = (root / "phone-id").read_text(encoding="ascii")
     try:
-        sim("bootstatus", phone, "-b")
+        sim("bootstatus", phone, "-b", timeout=480)
+        print("Simulator ready", flush=True)
         sim("install", phone, str(product))
         folder = Path(sim("get_app_container", phone, APP, "data"))
         marker = folder / "tmp" / "fixture-ready"
         require(not marker.exists(), "Unexpected simulator data")
         sim("launch", phone, APP)
-        for attempt in range(60):
+        for attempt in range(100):
             if marker.is_file() and marker.read_bytes() == b"ready":
                 print("PASS: isolated native launch and local WebKit marker; no product UI or account bridge")
                 return
             time.sleep(1)
         raise RuntimeError("No verified UI on simulator")
     finally:
-        sim("shutdown", phone)
+        sim("shutdown", phone, timeout=180)
 
 
 if __name__ == "__main__":
@@ -219,12 +227,14 @@ if __name__ == "__main__":
     root = Path(os.environ["RUNNER_TEMP"]) / "PhrabitCapture"
     if sys.argv[1:] == ["stage"]:
         stage(HERE.parent, root)
+    elif sys.argv[1:] == ["boot"]:
+        prepare_phone(root.parent)
     elif sys.argv[1:] == ["verify"]:
         verify_bundle(root.parent / "Device/Build/Products/Release-iphoneos/PhrabitCapture.app")
         print("PASS: unsigned app and control, separate identifiers, no login routes, no configured hosts")
     elif sys.argv[1:] == ["launch"]:
         product = root.parent / "Simulator/Build/Products/Release-iphonesimulator/PhrabitCapture.app"
         verify_bundle(product)
-        simulator(product)
+        simulator(product, root.parent)
     else:
         raise SystemExit("Unsupported step")
