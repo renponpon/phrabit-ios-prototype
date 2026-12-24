@@ -1,4 +1,4 @@
-name: Original 43.1 - separate owner approval for signing only
+name: Original 43.1 - approval required to sign and submit internal build
 on:
   workflow_dispatch:
     inputs:
@@ -10,8 +10,8 @@ on:
         description: Successful unsigned owner Mac run for this commit within 72 hours
         required: true
         type: string
-      approve_signing:
-        description: Request separate protected approval for 43.1 signing only (no upload)
+      request_owner_review:
+        description: Request owner review for 43.1 only. Approval signs and submits to Apple without assigning testers.
         required: true
         type: boolean
         default: false
@@ -22,7 +22,7 @@ env:
 jobs:
   evidence:
     if: >-
-      ${{ inputs.approve_signing && github.run_attempt == 1 &&
+      ${{ inputs.request_owner_review && github.run_attempt == 1 &&
           github.actor == 'renponpon' && github.triggering_actor == 'renponpon' &&
           github.repository == 'renponpon/phrabit-ios-prototype' && github.event.repository.private == false &&
           github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
@@ -42,8 +42,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B scripts/original_owner_release.py evidence
   owner:
+    name: Owner approval - sign 43.1 and submit internal only, no tester assignment
     needs: evidence
-    if: ${{ needs.evidence.result == 'success' && github.run_attempt == 1 && inputs.approve_signing }}
+    if: ${{ needs.evidence.result == 'success' && github.run_attempt == 1 && inputs.request_owner_review }}
     environment: ios-testflight
     runs-on: xcode-27
     timeout-minutes: 35
@@ -70,20 +71,30 @@ jobs:
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
           if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
           python3 -I -B scripts/test_original_owner_release.py
+          node --test scripts/owner_internal.test.mjs
           python3 -I -B scripts/original_owner_release.py stage
-      - name: Read only the dedicated app and control profiles
+      - name: Require the installed owner, unused build and dedicated profiles
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
-        run: python3 -I -B scripts/original_owner_release.py profiles
-      - name: Sign and inspect internal package locally without upload
+        run: |
+          set -euo pipefail
+          node scripts/owner_internal.mjs
+          python3 -I -B scripts/original_owner_release.py profiles
+      - name: Sign and inspect the internal package locally
         env:
           PB_ORIGINAL_431_ORIGINS: ${{ secrets.PB_ORIGINAL_431_ORIGINS }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
         run: python3 -I -B scripts/original_owner_release.py sign
+      - name: Recheck the owner and package before a single internal submission
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+        run: python3 -I -B scripts/original_owner_release.py submit
       - name: Discard the temporary staging area and package
         if: always()
         shell: python

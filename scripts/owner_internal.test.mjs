@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { audience, checkOwner, verifyDelivery } from "./owner_internal.mjs";
+
+const group = "deadbeef-0000-0000-0000-000000000001";
+const person = "deadbeef-0000-0000-0000-000000000002";
+const expected = audience("123", group, person);
+
+function entries() {
+  return [
+    {type:"apps", id:"123", attributes:{bundleId:"com.phrabit.check0c618a72"}},
+    {type:"betaGroups", id:group, attributes:{isInternalGroup:true, hasAccessToAllBuilds:false, publicLinkEnabled:null}},
+    {type:"betaTesters", id:person, attributes:{state:"INSTALLED"}},
+    {type:"betaTesters", id:person, attributes:{state:"INSTALLED"}},
+    {type:"builds", id:"456", attributes:{version:"1", buildAudienceType:"INTERNAL_ONLY"}},
+  ].map(item => ({data:[item]}));
+}
+
+function mock(rows) {
+  const paths = [
+    "/v1/apps?filter[bundleId]=com.phrabit.check0c618a72&fields[apps]=bundleId&limit=2",
+    "/v1/apps/123/betaGroups?limit=2",
+    "/v1/betaGroups/" + group + "/betaTesters?fields[betaTesters]=state&limit=2",
+    "/v1/betaTesters?filter[apps]=123&fields[betaTesters]=state&limit=2",
+    "/v1/apps/123/builds?fields[builds]=version,buildAudienceType&limit=2",
+  ];
+  return async path => {
+    assert.equal(path, paths.shift());
+    return rows.shift();
+  };
+}
+
+test("only the pinned manual internal audience is accepted", async () => {
+  const rows = entries();
+  await checkOwner(mock(rows), expected);
+  assert.equal(rows.length, 0);
+  await assert.rejects(verifyDelivery(mock(entries())), /mismatch/);
+});
+
+test("reject missing, multiple or paginated records at every stage", async () => {
+  for (const index of entries().keys()) {
+    for (const change of [{data:[]}, {data:[{}, {}]}, {links:{next:"more"}}, {meta:{paging:{total:2}}}]) {
+      const rows = entries();
+      Object.assign(rows[index], change);
+      await assert.rejects(checkOwner(mock(rows), expected), /mismatch/);
+    }
+  }
+});
+
+test("reject changed app, public or automatic groups, other people and repeat uploads", async () => {
+  for (const [index, change] of [
+    [0, {bundleId:"com.phrabit.app"}], [0, {bundleId:"com.phrabit.accounts"}],
+    [1, {isInternalGroup:false}], [1, {hasAccessToAllBuilds:true}], [1, {publicLinkEnabled:true}],
+    [2, {state:"INVITED"}], [3, {state:"INVITED"}], [4, {version:"43.1"}], [4, {buildAudienceType:"APP_STORE_ELIGIBLE"}],
+  ]) {
+    const rows = entries();
+    Object.assign(rows[index].data[0].attributes, change);
+    await assert.rejects(checkOwner(mock(rows), expected), /mismatch/);
+  }
+  const rows = entries();
+  rows[2].data[0].id = rows[3].data[0].id = group;
+  await assert.rejects(checkOwner(mock(rows), expected), /mismatch/);
+});

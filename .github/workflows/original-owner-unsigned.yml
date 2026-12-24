@@ -59,4 +59,5 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -B scripts/test_original_owner_release.py
+          node --test scripts/owner_internal.test.mjs
           python3 -I -B scripts/original_owner_release.py rehearse

@@ -1,0 +1,60 @@
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { appleReader } from "./offline-owner.mjs";
+
+const bundle = "com.phrabit.check0c618a72";
+const owner = "4470377d090945d23915aad4eb0c005fe9133d5edc7c67c7cbd8a76993674133";
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function requireOwner(condition) {
+  if (!condition) throw new Error("Isolated TestFlight policy mismatch");
+}
+
+function only(response, type) {
+  requireOwner(Array.isArray(response?.data) && response.data.length === 1 && !response.links?.next);
+  requireOwner(response.meta?.paging?.total === undefined || response.meta.paging.total === 1);
+  const [item] = response.data;
+  requireOwner(item.type === type && typeof item.id === "string" && item.attributes);
+  return item;
+}
+
+export function audience(app, group, person) {
+  return createHash("sha256").update(JSON.stringify([bundle, "43.1", app, group, person])).digest("hex");
+}
+
+export async function checkOwner(read, expected) {
+  const app = only(await read("/v1/apps?filter[bundleId]=" + bundle + "&fields[apps]=bundleId&limit=2"), "apps");
+  requireOwner(/^\d+$/.test(app.id) && app.attributes.bundleId === bundle);
+  const path = "/v1/apps/" + app.id;
+  const group = only(await read(path + "/betaGroups?limit=2"), "betaGroups");
+  const policy = group.attributes;
+  requireOwner(uuid.test(group.id) && policy.isInternalGroup === true && policy.hasAccessToAllBuilds === false &&
+    [null, false].includes(policy.publicLinkEnabled));
+  const member = only(await read("/v1/betaGroups/" + group.id + "/betaTesters?fields[betaTesters]=state&limit=2"), "betaTesters");
+  const tester = only(await read("/v1/betaTesters?filter[apps]=" + app.id + "&fields[betaTesters]=state&limit=2"), "betaTesters");
+  requireOwner(uuid.test(member.id) && member.id === tester.id && member.attributes.state === "INSTALLED" &&
+    tester.attributes.state === "INSTALLED" && audience(app.id, group.id, tester.id) === expected);
+  const previous = only(await read(path + "/builds?fields[builds]=version,buildAudienceType&limit=2"), "builds");
+  requireOwner(previous.attributes.version === "1" && previous.attributes.buildAudienceType === "INTERNAL_ONLY");
+}
+
+export async function verifyDelivery(read) {
+  await checkOwner(read, owner);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const env = process.env;
+    const repo = "renponpon/phrabit-ios-prototype";
+    requireOwner(process.argv.length === 2 && env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY === repo &&
+      env.GITHUB_REF === "refs/heads/main" && env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_WORKFLOW_REF === repo + "/.github/workflows/original-owner-signing.yml@refs/heads/main" &&
+      env.GITHUB_JOB === "owner" && env.GITHUB_ACTOR === "renponpon" && env.GITHUB_TRIGGERING_ACTOR === "renponpon" &&
+      env.GITHUB_RUN_ATTEMPT === "1" && env.GITHUB_SHA === env.REVIEWED_HEAD && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA));
+    await verifyDelivery(appleReader(env));
+    console.log("PASS: one installed owner, manual internal group, only previous sample exists");
+  } catch {
+    console.error("Cannot confirm the isolated app, owner and unused build. Stop without submitting.");
+    process.exitCode = 1;
+  }
+}

@@ -1,9 +1,13 @@
+import hashlib
 import os
+import plistlib
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import original_owner_release as release
@@ -19,6 +23,46 @@ def fake_profile(identifier, now):
 
 
 class ReleasePolicy(unittest.TestCase):
+    def test_exact_internal_package_and_no_duplicate_submission(self):
+        profiles = {identifier: hashlib.sha256(identifier.encode()).hexdigest() for identifier in NAMES}
+        transport = Mock()
+        with tempfile.TemporaryDirectory() as temp, patch.object(release, "PROFILES", profiles), \
+                patch.dict(sys.modules, {"account_distribution": transport}), \
+                patch.object(release.device, "protected_run") as audience:
+            folder = Path(temp)
+            package = folder / "owner-43.1.ipa"
+            main = "Payload/PhrabitCapture.app/"
+
+            def build(version="43.1", app=APP, profile=APP, extra=""):
+                with ZipFile(package, "w") as archive:
+                    for prefix, identifier, grant in [(main, app, profile),
+                            (main + "PlugIns/PhrabitCaptureControl.appex/", CONTROL, CONTROL)]:
+                        info = dict(CFBundleIdentifier=identifier, CFBundleVersion=version, CFBundleDisplayName="検証専用",
+                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.1")
+                        archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
+                        archive.writestr(prefix + "embedded.mobileprovision", grant.encode())
+                    if extra:
+                        archive.writestr(extra, b"other")
+                package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
+
+            for change in ({"version": "42.1"}, {"app": "com.phrabit.app"}, {"profile": CONTROL},
+                           {"extra": "Payload/Other.app/Info.plist"}, {"extra": main + "sample.html"}):
+                build(**change)
+                self.assertRaises(ValueError, release.submit, folder)
+            build()
+            package.write_bytes(package.read_bytes() + b"changed")
+            self.assertRaises(ValueError, release.submit, folder)
+            audience.assert_not_called()
+            build()
+            audience.side_effect = ValueError("audience changed")
+            self.assertRaises(ValueError, release.submit, folder)
+            transport.upload.assert_not_called()
+            audience.side_effect = None
+            transport.upload.side_effect = TimeoutError()
+            self.assertRaises(TimeoutError, release.submit, folder)
+            self.assertRaises(FileExistsError, release.submit, folder)
+            transport.upload.assert_called_once_with(package)
+
     def test_profiles_cannot_cross_roles(self):
         now = datetime.now(timezone.utc)
         for identifier in NAMES:
@@ -89,7 +133,7 @@ class ReleasePolicy(unittest.TestCase):
                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_JOB": "verify",
                "GITHUB_WORKFLOW_REF": release.REPO + "/.github/workflows/original-owner-unsigned.yml@refs/heads/main"}
         with patch.dict(os.environ, env, clear=True):
-            for action in ("stage", "profiles", "sign", "upload"):
+            for action in ("stage", "profiles", "sign", "upload", "submit"):
                 with patch.object(sys, "argv", ["release", action]):
                     self.assertRaises(ValueError, release.main)
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolated_device as device
@@ -221,6 +222,40 @@ def sign_owner(destination):
     device.with_identity(root, team, NAMES, check_profile, export)
 
 
+def check_package(package):
+    record = package.with_suffix(".sha256")
+    require(package.is_file() and not package.is_symlink() and record.is_file() and not record.is_symlink()
+            and hashlib.sha256(package.read_bytes()).hexdigest() == record.read_text(), "Changed package")
+    main = "Payload/PhrabitCapture.app/"
+    control = main + "PlugIns/PhrabitCaptureControl.appex/"
+    with ZipFile(package) as archive:
+        paths = archive.namelist()
+        require(len(paths) == len(set(paths)) and all(not name.startswith("/") and ".." not in name.split("/")
+                and "\\" not in name and not name.lower().endswith(".html") for name in paths), "Invalid package paths")
+        require(all(not name.startswith("Payload/") or name == "Payload/" or name.startswith(main) for name in paths)
+                and all(not name.startswith(main + "PlugIns/") or name == main + "PlugIns/" or name.startswith(control)
+                        for name in paths), "Unexpected package targets")
+        for identifier, prefix in [(APP, main), (CONTROL, control)]:
+            info = plistlib.loads(archive.read(prefix + "Info.plist"))
+            require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
+                    and info["CFBundleVersion"] == "43.1" and info["CFBundleShortVersionString"] == "1.0",
+                    "Wrong build or bundle")
+            require(hashlib.sha256(archive.read(prefix + "embedded.mobileprovision")).hexdigest() == PROFILES[identifier],
+                    "Unreviewed distribution profile")
+            if identifier == APP:
+                require(info.get("PhrabitOriginalBuild") == "43.1", "Wrong original build")
+
+
+def submit(destination):
+    from account_distribution import upload
+
+    package = destination / "owner-43.1.ipa"
+    check_package(package)
+    device.protected_run("node", Path(__file__).with_name("owner_internal.mjs"), purpose="Audience or build changed")
+    with (destination / "submission-attempt").open("xb"):
+        upload(package)
+
+
 def main():
     os.umask(0o077)
     require(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_REPOSITORY") == REPO
@@ -251,6 +286,8 @@ def main():
         device.profiles((destination / ROOT).parent, NAMES)
     elif sys.argv[1:] == ["sign"]:
         sign_owner(destination)
+    elif sys.argv[1:] == ["submit"]:
+        submit(destination)
     else:
         raise SystemExit("Unsupported operation")
 
