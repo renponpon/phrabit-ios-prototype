@@ -10,6 +10,10 @@ UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
 BUILD = "43.1"
+PREVIEW_HOST = "owner-preview.vercel.app.invalid"
+LOGIN_HOST = "owner-auth.supabase.co.invalid"
+ORIGINS = {"PhrabitTabsOrigin": "https://" + PREVIEW_HOST, "PhrabitGuestAPIOrigin": "https://" + PREVIEW_HOST,
+           "PhrabitTabsAuthOrigin": "https://" + LOGIN_HOST, "PhrabitTextPilotHost": ""}
 
 
 def require(condition, reason):
@@ -101,8 +105,76 @@ def sources(repo):
     return files
 
 
+def connected(files):
+    def read(name):
+        return files[name].decode().replace("\r\n", "\n")
+
+    def write(name, text):
+        files[name] = text.encode()
+
+    project = read("guest-tabs.yml")
+    for key, host in [("TabsOrigin", PREVIEW_HOST), ("GuestAPIOrigin", PREVIEW_HOST), ("TabsAuthOrigin", LOGIN_HOST)]:
+        project = replace(project, 'Phrabit' + key + ': ""', 'Phrabit' + key + ': "https://' + host + '"')
+    write("guest-tabs.yml", project)
+    login = read("GuestBeta/GuestTabsConfiguration.swift")
+    login = replace(login, 'suffix: ".vercel.app"', 'suffix: ".vercel.app.invalid"', 2)
+    login = replace(login, 'suffix: ".supabase.co"', 'suffix: ".supabase.co.invalid"')
+    start = login.index("        guard let webHost = web.host")
+    end = login.index("        #endif", start)
+    require("beta-web" in login[start:end] and "beta-voice" in login[start:end], "Unexpected login configuration")
+    login = login[:start] + '''        guard web.absoluteString == OwnerAccess.origin, api == web,
+              auth.absoluteString == "https://owner-auth.supabase.co.invalid",
+              OriginalInputOptions.build == "43.1" else { return nil }
+''' + login[end:]
+    login = replace(login, "    init?(", "    @MainActor init?(")
+    start = login.index("        #if PHRABIT_TABS_DEVICE_ONLY", login.index("    func exchange("))
+    end = login.index("\n    }\n}", start)
+    require("URLSession" in login[start:end], "Missing legacy transport")
+    login = login[:start] + "        throw GuestBetaTranslation.Failure.unavailable" + login[end:]
+    write("GuestBeta/GuestTabsConfiguration.swift", login)
+
+    app = read("GuestBeta/GuestTabsApp.swift")
+    app = replace(app, "    @StateObject private var tabs = GuestTabsController()",
+                  "    @StateObject private var tabs = GuestTabsController()\n    @State private var authorized = false\n    @State private var attempt = UUID()")
+    app = replace(app, "                if let web = tabs.web {", '''                if !authorized && tabs.web != nil {
+                    VStack {
+                        Text("検証専用・Vercelで本人確認")
+                        OwnerAccess { authorized = true; tabs.load() }.id(attempt)
+                        Button("接続し直す") { attempt = UUID() }
+                    }
+                } else if let web = tabs.web {''')
+    app = replace(app, "OriginalInputSettings(useTerra:", "OriginalInputSettings(ownerWeb: web, useTerra:")
+    app = replace(app, 'Button("再読み込み") { tabs.load() }', 'Button("再読み込み") { authorized = false; attempt = UUID() }')
+    app = replace(app, "settings.websiteDataStore = .default()", "settings.websiteDataStore = OwnerAccess.storage")
+    app = replace(app, "\n        load()\n", "\n")
+    app = replace(app, "        decisionHandler(action.targetFrame?.isMainFrame", '''        if action.targetFrame?.isMainFrame == true && action.request.url?.host == "vercel.com" {
+            failed = true
+            input?.setActive(false)
+            connection?.invalidate()
+        }
+        decisionHandler(action.targetFrame?.isMainFrame''')
+    write("GuestBeta/GuestTabsApp.swift", app)
+    options = read("OriginalInput/OriginalInputOptions.swift")
+    options = replace(options,"struct OriginalInputSettings: View {","struct OriginalInputSettings: View {\n    let ownerWeb: WKWebView")
+    write("OriginalInput/OriginalInputOptions.swift", replace(options, "OwnerDeviceSetup()", "OwnerDeviceSetup(ownerWeb: ownerWeb)"))
+    setup = read("OriginalInput/OwnerDeviceSetup.swift")
+    setup = replace(setup, "import SwiftUI", "import SwiftUI\nimport WebKit")
+    setup = replace(setup, "struct OwnerDeviceSetup: View {", "struct OwnerDeviceSetup: View {\n    let ownerWeb: WKWebView")
+    setup = replace(setup, "let config = GuestTabsConfiguration()", "GuestTabsConfiguration()?.permits(ownerWeb.url) == true")
+    setup = replace(setup, "exchange: config.exchange)", """exchange: { path, headers, body in
+                    try await OwnerAccess.exchange(web: ownerWeb, path: path, headers: headers, body: body)
+                })""")
+    write("OriginalInput/OwnerDeviceSetup.swift", setup)
+    write("OriginalInput/OwnerAccess.swift", Path(__file__).with_name("OwnerAccess.swift").read_text(encoding="utf8"))
+    require(PREVIEW_HOST in read("OriginalInput/OwnerAccess.swift"), "Missing reserved endpoint")
+    require(LOGIN_HOST in read("GuestBeta/GuestTabsConfiguration.swift"), "Missing reserved login")
+    require('PhrabitTextPilotHost: ""' in project and project.count("https://") == 3, "Unexpected endpoint")
+    require("CODE_SIGN_STYLE" not in project and "DEVELOPMENT_TEAM" not in project, "Signing settings")
+    return files
+
+
 def prepare(repo, destination):
-    files = sources(repo)
+    files = connected(sources(repo))
     icon = subprocess.check_output(["git", "show", BASE + ":public/icons/icon-512.png"], cwd=repo)
     destination.mkdir()
     icon_path = destination / "public/icons/icon-512.png"
@@ -126,8 +198,8 @@ def verify(bundle):
         if path == bundle:
             require(info.get("PhrabitOriginalBuild") == BUILD, "Original build marker")
             require([scheme for item in info["CFBundleURLTypes"] for scheme in item["CFBundleURLSchemes"]] == [OWNER], "Login")
-            for key in ("PhrabitTabsOrigin", "PhrabitGuestAPIOrigin", "PhrabitTabsAuthOrigin", "PhrabitTextPilotHost"):
-                require(info.get(key, "") == "", "Unexpected connection")
+            for key, value in ORIGINS.items():
+                require(info.get(key) == value, "Unexpected connection")
         else:
             require(info["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension", "Control type")
     require(not list(bundle.rglob("*.html")), "Unexpected HTML")
