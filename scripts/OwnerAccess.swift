@@ -47,7 +47,7 @@ struct OwnerLoginPolicy {
 
     func accepts(_ response: HTTPURLResponse, mainFrame: Bool) -> Bool {
         mainFrame && response.url?.absoluteString == entry && response.statusCode == 200 &&
-            response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.1"
+            response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.2"
     }
 }
 
@@ -245,7 +245,7 @@ struct OwnerAccess: View {
 
     static func exchange(web: WKWebView, path: String, headers: [String:String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
         try Task.checkCancellation()
-        guard OriginalInputOptions.build == "43.1", !web.isLoading,
+        guard OriginalInputOptions.build == "43.2", !web.isLoading,
               let page = web.url, GuestTabsConfiguration()?.permits(page) == true,
               ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/device-check"].contains(path),
               headers == ["Content-Type":"application/json"], body.count <= 40960,
@@ -256,7 +256,7 @@ struct OwnerAccess: View {
         const response = await fetch(path, {
           method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
           referrerPolicy:'no-referrer', signal:AbortSignal.timeout(12000),
-          headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.1'}, body:payload
+          headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.2'}, body:payload
         });
         if (response.redirected || response.url !== host + path ||
             response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error('refused');

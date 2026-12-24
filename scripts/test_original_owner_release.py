@@ -30,22 +30,22 @@ class ReleasePolicy(unittest.TestCase):
                 patch.dict(sys.modules, {"account_distribution": transport}), \
                 patch.object(release.device, "protected_run") as audience:
             folder = Path(temp)
-            package = folder / "owner-43.1.ipa"
+            package = folder / "owner-43.2.ipa"
             main = "Payload/PhrabitCapture.app/"
 
-            def build(version="43.1", app=APP, profile=APP, extra=""):
+            def build(version="43.2", app=APP, profile=APP, extra=""):
                 with ZipFile(package, "w") as archive:
                     for prefix, identifier, grant in [(main, app, profile),
                             (main + "PlugIns/PhrabitCaptureControl.appex/", CONTROL, CONTROL)]:
                         info = dict(CFBundleIdentifier=identifier, CFBundleVersion=version, CFBundleDisplayName="検証専用",
-                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.1")
+                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.2")
                         archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
                         archive.writestr(prefix + "embedded.mobileprovision", grant.encode())
                     if extra:
                         archive.writestr(extra, b"other")
                 package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
 
-            for change in ({"version": "42.1"}, {"app": "com.phrabit.app"}, {"profile": CONTROL},
+            for change in ({"version": "42.1"}, {"version": "43.1"}, {"app": "com.phrabit.app"}, {"profile": CONTROL},
                            {"extra": "Payload/Other.app/Info.plist"}, {"extra": main + "sample.html"}):
                 build(**change)
                 self.assertRaises(ValueError, release.submit, folder)
@@ -117,7 +117,8 @@ class ReleasePolicy(unittest.TestCase):
         self.assertIn('CODE_SIGNING_REQUIRED: "NO"', result)
         self.assertEqual(result.count("PROVISIONING_PROFILE_SPECIFIER:"), 2)
         self.assertEqual(result.count(".invalid"), 3)
-        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.1", "42.1"),
+        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.2", "42.1"),
+                       manifest.replace("43.2", "43.1"),
                        manifest.replace("production", "development"), manifest.replace(ATTEST, "wrong"),
                        manifest + "\n    entitlements:\n", manifest.replace("NO", "YES")):
             self.assertRaises(ValueError, release.manual_settings, change, FAKE_TEAM, FAKE_IDS, rehearsal=True)
@@ -148,6 +149,7 @@ class ReleasePolicy(unittest.TestCase):
                "status": "completed", "conclusion": "success"}
         job = {"name": "verify", "run_id": 1, "run_attempt": 2, "labels": ["xcode-27"], "head_sha": head,
                "conclusion": "success", "completed_at": now.isoformat(), "steps": [
+                   {"name": "Test login routing without accounts or network", "conclusion": "success"},
                    {"name": "Test core and device checks, build without signing", "conclusion": "success"},
                    {"name": release.CHECK_STEP, "conclusion": "success"}]}
         jobs = {"total_count": 1, "jobs": [job]}
@@ -155,7 +157,8 @@ class ReleasePolicy(unittest.TestCase):
         for changes in ({"conclusion": "failure"}, {"head_sha": "b" * 40}, {"head_branch": "test"},
                         {"run_attempt": 1}, {"event": "push"}, {"workflow_id": 1}):
             self.assertRaises(ValueError, release.check_run, {**run, **changes}, jobs, head, now)
-        for changes in ({"steps": job["steps"][:-1]}, {"labels": ["other"]}, {"run_id": 2}, {"conclusion": "skipped"}):
+        for changes in ({"steps": job["steps"][:-1]}, {"steps": job["steps"][1:]},
+                        {"labels": ["other"]}, {"run_id": 2}, {"conclusion": "skipped"}):
             self.assertRaises(ValueError, release.check_run, run, {**jobs, "jobs": [{**job, **changes}]}, head, now)
         self.assertRaises(ValueError, release.check_run, run, jobs, head, now + timedelta(hours=73))
 

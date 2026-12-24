@@ -7,7 +7,7 @@ struct OwnerLoginChecks {
         let entry = root + "/api/ios/guest/ready"
         var policy = OwnerLoginPolicy(entry: entry)
 
-        func response(_ address: String, status: Int = 200, marker: String? = "43.1") -> HTTPURLResponse {
+        func response(_ address: String, status: Int = 200, marker: String? = "43.2") -> HTTPURLResponse {
             HTTPURLResponse(url: URL(string: address)!, statusCode: status, httpVersion: nil,
                             headerFields: marker.map { ["X-Phrabit-Ready": $0] })!
         }
@@ -19,6 +19,7 @@ struct OwnerLoginChecks {
         precondition(!policy.accepts(response(entry), mainFrame: false))
         precondition(!policy.accepts(response(entry, marker: nil), mainFrame: true))
         precondition(!policy.accepts(response(entry, marker: "42.1"), mainFrame: true))
+        precondition(!policy.accepts(response(entry, marker: "43.1"), mainFrame: true))
         for status in [204, 302, 401, 403, 404, 500] {
             precondition(!policy.accepts(response(entry, status: status), mainFrame: true))
         }
