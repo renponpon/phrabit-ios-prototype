@@ -64,6 +64,9 @@ def sources(repo):
     require(len(update) == 14, "Original update")
     files.update(update)
     files["guest-tabs.yml"] = project(files["guest-tabs.yml"].decode()).encode()
+    setup = Path(__file__).with_name("OwnerDeviceSetup.swift").read_bytes()
+    require(f'OriginalInputOptions.build == "{BUILD}"'.encode() in setup, "Device setup build")
+    files["OriginalInput/OwnerDeviceSetup.swift"] = setup
     for path, data in list(files.items()):
         if not path.endswith(".swift"):
             continue
@@ -71,6 +74,12 @@ def sources(repo):
         if path in ("OriginalInput/OriginalInputOptions.swift", "GuestBeta/GuestTabsConfiguration.swift",
                     "Core/Sources/PhrabitCaptureCore/CaptureAuthConfiguration.swift"):
             text = replace(text, ORIGINAL, OWNER)
+            if path == "OriginalInput/OriginalInputOptions.swift":
+                text = text.replace("\r\n", "\n")
+                start = text.index('                Section("Terra") {')
+                end = text.index('            }\n            .navigationTitle("翻訳と音声")', start)
+                require("useTerra(browser)" in text[start:end], "Unexpected settings")
+                text = text[:start] + "                OwnerDeviceSetup()\n" + text[end:]
         elif path == "GuestAttest/Sources/PhrabitGuestAttest/AppleGuestAttest.swift":
             text = replace(text, ORIGINAL, OWNER, 2)
         elif path == "Core/Tests/PhrabitCaptureCoreTests/CaptureAccessTests.swift":
