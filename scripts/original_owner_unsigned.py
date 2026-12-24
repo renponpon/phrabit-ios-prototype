@@ -37,8 +37,13 @@ def replace(text, before, after, count=1):
 
 
 def project(text):
+    text = text.replace("\r\n", "\n")
     text = replace(text, ORIGINAL, OWNER, 3)
-    text = replace(text, "CFBundleDisplayName: Phrabit", "CFBundleDisplayName: 検証専用", 2)
+    require("CFBundleVersion:" not in text and "CFBundleShortVersionString:" not in text, "Unexpected version keys")
+    text = replace(text, "        CFBundleDisplayName: Phrabit\n",
+                   "        CFBundleDisplayName: 検証専用\n"
+                   '        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"\n'
+                   '        CFBundleShortVersionString: "$(MARKETING_VERSION)"\n', 2)
     text = replace(text, 'MARKETING_VERSION: "0.1.0"', 'MARKETING_VERSION: "1.0"')
     text = replace(text, 'CURRENT_PROJECT_VERSION: "1"', f'CURRENT_PROJECT_VERSION: "{BUILD}"')
     text = replace(text, "CODE_SIGN_STYLE: Automatic", 'CODE_SIGNING_ALLOWED: "NO"\n    CODE_SIGNING_REQUIRED: "NO"')
