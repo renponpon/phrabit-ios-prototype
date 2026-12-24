@@ -54,3 +54,9 @@ jobs:
           fi
           app="$RUNNER_TEMP/OriginalDerived/Build/Products/Release-iphoneos/PhrabitCapture.app"
           python3 -B "$GITHUB_WORKSPACE/scripts/original_owner_unsigned.py" verify "$app"
+      - name: Rehearse owner distribution policy without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/test_original_owner_release.py
+          python3 -I -B scripts/original_owner_release.py rehearse

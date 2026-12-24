@@ -290,7 +290,7 @@ def protected_run(*command, purpose, cwd=None, input_bytes=None):
     return result.stdout
 
 
-def profiles(root):
+def profiles(root, names=PROFILE_NAMES):
     script = """
 const {sign} = require('node:crypto');
 const {writeFileSync} = require('node:fs');
@@ -316,7 +316,7 @@ async function readProfile(path,index) {
 }
 Promise.all(endpoints.map(readProfile)).catch(()=>{process.exitCode=1});
 """
-    values = {"names": list(PROFILE_NAMES.values()), "key": os.environ.pop("ASC_KEY_ID"),
+    values = {"names": list(names.values()), "key": os.environ.pop("ASC_KEY_ID"),
               "issuer": os.environ.pop("ASC_ISSUER_ID"), "private": os.environ.pop("ASC_PRIVATE_KEY_BASE64")}
     protected_run("node", "-e", script, cwd=root, input_bytes=json.dumps(values).encode(),
                   purpose="Could not read the two isolated distribution profiles")
@@ -344,7 +344,7 @@ def verify_signed(bundle, team, assignments):
                 "Unexpected signed services")
 
 
-def effective_settings(root, team, assignments):
+def effective_settings(root, team, assignments, *, extra=None):
     errors = set()
     for identifier, target in ((APP, "PhrabitCapture"), (APP + ".control", "PhrabitCaptureControl")):
         entries = json.loads(protected_run("xcodebuild", "-project", "PhrabitCapture.xcodeproj", "-target", target,
@@ -355,6 +355,9 @@ def effective_settings(root, team, assignments):
                     "PRODUCT_BUNDLE_IDENTIFIER": identifier, "DEVELOPMENT_TEAM": team,
                     "PROVISIONING_PROFILE_SPECIFIER": assignments[identifier]}
         errors.update(target + ":" + key for key, value in expected.items() if selected.get(key) != value)
+        if extra is not None:
+            errors.update(target + ":" + key for key, value in extra[identifier].items()
+                          if selected.get(key, "") != value)
     return sorted(errors)
 
 
@@ -388,12 +391,16 @@ def prepare_signing(root, team, assignments, *, rehearsal=False):
 
 def export_internal(root, folder, team, assignments):
     prepare_signing(root, team, assignments)
+    archive_internal(root, folder, team, assignments, verify_signed, root.parent / "isolated-check.ipa")
+
+
+def archive_internal(root, folder, team, assignments, check_bundle, target):
     archive = folder / "Device.xcarchive"
     protected_run("xcodebuild", "-quiet", "-project", "PhrabitCapture.xcodeproj", "-scheme", "PhrabitCapture",
                   "-configuration", "Release", "-destination", "generic/platform=iOS", "-archivePath", archive,
                   "-derivedDataPath", folder / "DerivedData", "OTHER_CODE_SIGN_FLAGS=--keychain " + str(folder / "check.keychain-db"),
                   "archive", cwd=root, purpose="Isolated archive failed")
-    verify_signed(archive / "Products/Applications/PhrabitCapture.app", team, assignments)
+    check_bundle(archive / "Products/Applications/PhrabitCapture.app", team, assignments)
     options = dict(method="app-store-connect", destination="export", teamID=team, signingStyle="manual",
                    signingCertificate="Apple Distribution", provisioningProfiles=assignments,
                    testFlightInternalTestingOnly=True, manageAppVersionAndBuildNumber=False, uploadSymbols=False)
@@ -408,8 +415,7 @@ def export_internal(root, folder, team, assignments):
     protected_run("ditto", "-x", "-k", package, extracted, purpose="Invalid internal package")
     app, = (extracted / "Payload").iterdir()
     require(app.name == "PhrabitCapture.app", "Wrong package")
-    verify_signed(app, team, assignments)
-    target = root.parent / "isolated-check.ipa"
+    check_bundle(app, team, assignments)
     require(not target.exists(), "Package already exists")
     package.rename(target)
     target.with_suffix(".sha256").write_text(hashlib.sha256(target.read_bytes()).hexdigest())
@@ -418,20 +424,25 @@ def export_internal(root, folder, team, assignments):
 def sign(root):
     team = os.environ.pop("APPLE_TEAM_ID")
     require(re.fullmatch("[A-Z0-9]{10}", team), "Invalid team")
+    require(hashlib.sha256((root / PAGE).read_bytes()).hexdigest() == DIGEST, "Sample changed")
+    with_identity(root, team, PROFILE_NAMES, verify_isolated_profile, export_internal)
+    print("PASS: isolated app and control signed for internal testing only")
+
+
+def with_identity(root, team, names, check_profile, export):
     password = os.environ.pop("IOS_SIGNING_CERTIFICATE_PASSWORD")
     certificate = base64.b64decode(os.environ.pop("IOS_SIGNING_CERTIFICATE_BASE64"), validate=True)
-    require(hashlib.sha256((root / PAGE).read_bytes()).hexdigest() == DIGEST, "Sample changed")
     with tempfile.TemporaryDirectory(dir=root.parent) as temp, ExitStack() as cleanup:
         folder = Path(temp)
         cert = folder / "distribution.p12"
         cert.write_bytes(certificate)
         assignments = {}
-        for index, identifier in enumerate(PROFILE_NAMES):
+        for index, identifier in enumerate(names):
             path = root.parent / (str(index) + ".mobileprovision")
             profile = plistlib.loads(protected_run("security", "cms", "-D", "-i", path, purpose="Profile decode"))
-            verify_isolated_profile(profile, identifier, team, datetime.now(timezone.utc).replace(tzinfo=None))
+            check_profile(profile, identifier, team, datetime.now(timezone.utc).replace(tzinfo=None))
             uuid = profile["UUID"]
-            require(profile["Name"] == PROFILE_NAMES[identifier] and re.fullmatch("[a-fA-F0-9-]{36}", uuid),
+            require(profile["Name"] == names[identifier] and re.fullmatch("[a-fA-F0-9-]{36}", uuid),
                     "Wrong provisioning profile")
             assignments[identifier] = uuid
             for base in ("Library/MobileDevice", "Library/Developer/Xcode/UserData"):
@@ -459,8 +470,7 @@ def sign(root):
                                    purpose="Cannot inspect temporary signing identity")
         require(b"1 valid identities found" in identities and b"Apple Distribution:" in identities,
                 "Expected one distribution identity")
-        export_internal(root, folder, team, assignments)
-    print("PASS: isolated app and control signed for internal testing only")
+        export(root, folder, team, assignments)
 
 
 if __name__ == "__main__":

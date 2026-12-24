@@ -1,0 +1,97 @@
+name: Original 43.1 - separate owner approval for signing only
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed full main commit
+        required: true
+        type: string
+      verified_run:
+        description: Successful unsigned owner Mac run for this commit within 72 hours
+        required: true
+        type: string
+      approve_signing:
+        description: Request separate protected approval for 43.1 signing only (no upload)
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  REVIEWED_HEAD: ${{ inputs.expected_commit }}
+jobs:
+  evidence:
+    if: >-
+      ${{ inputs.approve_signing && github.run_attempt == 1 &&
+          github.actor == 'renponpon' && github.triggering_actor == 'renponpon' &&
+          github.repository == 'renponpon/phrabit-ios-prototype' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require completed unsigned checks on exactly this revision
+        env:
+          VERIFIED_RUN: ${{ inputs.verified_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/original_owner_release.py evidence
+  owner:
+    needs: evidence
+    if: ${{ needs.evidence.result == 'success' && github.run_attempt == 1 && inputs.approve_signing }}
+    environment: ios-testflight
+    runs-on: xcode-27
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck evidence after approval
+        env:
+          VERIFIED_RUN: ${{ inputs.verified_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/original_owner_release.py evidence
+      - name: Rebuild the tested sources with reserved hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          python3 -I -B scripts/test_original_owner_release.py
+          python3 -I -B scripts/original_owner_release.py stage
+      - name: Read only the dedicated app and control profiles
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_BASE64: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+        run: python3 -I -B scripts/original_owner_release.py profiles
+      - name: Sign and inspect internal package locally without upload
+        env:
+          PB_ORIGINAL_431_ORIGINS: ${{ secrets.PB_ORIGINAL_431_ORIGINS }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_BASE64 }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: python3 -I -B scripts/original_owner_release.py sign
+      - name: Discard the temporary staging area and package
+        if: always()
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          import shutil
+          root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          stage = root / "owner-43.1"
+          if stage.exists() and stage.resolve() == stage and not stage.is_symlink():
+              shutil.rmtree(stage)
