@@ -34,6 +34,12 @@ jobs:
           staging="$(mktemp -d "$RUNNER_TEMP/owner.XXXXXXXX")"
           python3 -B scripts/original_owner_unsigned.py stage "$staging/source"
           echo "ORIGINAL_APP=$staging/source/native/ios/PhrabitCapture" >> "$GITHUB_ENV"
+      - name: Test login routing without accounts or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -warnings-as-errors "$ORIGINAL_APP/OriginalInput/OwnerAccess.swift" scripts/OwnerLoginChecks.swift -o "$RUNNER_TEMP/OwnerLoginChecks"
+          "$RUNNER_TEMP/OwnerLoginChecks"
       - name: Test core and device checks, build without signing
         shell: bash
         run: |
