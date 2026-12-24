@@ -4,7 +4,8 @@ struct OwnerLoginPolicy {
     enum Route { case vercel, callback, entry, returnToEntry, blocked }
 
     let entry: String
-    private(set) var checkedReturn = false
+    enum Decision: Equatable { case showLogin, showChallenge, callback, verify, connected, loop, unavailable, rejected, blocked }
+    private(set) var verifying = false
 
     init(entry: String) {
         self.entry = entry
@@ -18,9 +19,14 @@ struct OwnerLoginPolicy {
         guard authority == host else { return .blocked }
         if ["vercel.com", "www.vercel.com"].contains(host) { return .vercel }
         guard host == trusted.host else { return .blocked }
+        guard parts.queryItems?.allSatisfy({ item in
+            let name = item.name.lowercased().replacingOccurrences(of: "_", with: "-")
+            return !name.hasPrefix("x-vercel-") && !name.contains("%") && !name.contains(";")
+        }) ?? true else { return .blocked }
         if url.absoluteString == entry { return .entry }
-        if url.absoluteString.hasPrefix(entry + "?") || url.absoluteString.hasPrefix(entry + "#")
-            || url.absoluteString == entry + "/" { return .returnToEntry }
+        if parts.percentEncodedPath == trusted.path || parts.percentEncodedPath == trusted.path + "/" {
+            return .returnToEntry
+        }
         if parts.percentEncodedPath.hasPrefix("/.well-known/vercel/"),
            parts.percentEncodedPath == parts.path,
            !parts.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) {
@@ -29,25 +35,46 @@ struct OwnerLoginPolicy {
         return .blocked
     }
 
-    func permits(_ request: URLRequest, mainFrame: Bool) -> Route {
-        guard mainFrame else { return .blocked }
+    func permits(_ request: URLRequest, mainFrame: Bool, automatic: Bool) -> Route {
+        guard mainFrame, request.allHTTPHeaderFields?.keys.contains(where: {
+            $0.lowercased().hasPrefix("x-vercel-")
+        }) != true else { return .blocked }
         let destination = route(request.url)
+        if verifying && destination != .entry { return .blocked }
         if destination == .entry || destination == .returnToEntry {
             guard request.httpMethod == "GET", request.httpBody == nil,
-                  request.httpBodyStream == nil else { return .blocked }
+                  request.httpBodyStream == nil, request.value(forHTTPHeaderField: "Authorization") == nil,
+                  destination != .returnToEntry || automatic else { return .blocked }
         }
         return destination
     }
 
-    mutating func checkReturn() -> Bool {
-        guard !checkedReturn else { return false }
-        checkedReturn = true
-        return true
-    }
-
     func accepts(_ response: HTTPURLResponse, mainFrame: Bool) -> Bool {
         mainFrame && response.url?.absoluteString == entry && response.statusCode == 200 &&
-            response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.2"
+            response.mimeType == "text/plain" && response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.3"
+    }
+
+    mutating func decision(for response: HTTPURLResponse, mainFrame: Bool) -> Decision {
+        guard mainFrame else { return .blocked }
+        if accepts(response, mainFrame: mainFrame) { return .connected }
+        let destination = route(response.url)
+        guard destination != .blocked else { return .blocked }
+        if destination == .entry && response.statusCode == 404 { return .unavailable }
+        if verifying { return destination == .entry ? .rejected : .loop }
+        switch destination {
+        case .returnToEntry:
+            guard [200, 404].contains(response.statusCode) else { return .rejected }
+            verifying = true
+            return .verify
+        case .vercel:
+            return .showLogin
+        case .callback:
+            return .callback
+        case .entry where response.statusCode == 401 && response.mimeType == "text/html":
+            return .showChallenge
+        case .entry, .blocked:
+            return .rejected
+        }
     }
 }
 
@@ -124,21 +151,13 @@ struct OwnerAccess: View {
             let request = URLRequest(url: URL(string: OwnerAccess.entry)!,
                                      cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
             current = webView.load(request)
-        }
-
-        private func checkEntry(_ webView: WKWebView) {
-            guard policy.checkReturn() else {
-                stop("本人確認の後、接続を確認できませんでした。（V4）")
-                return
-            }
-            current = nil
-            report("検証先への接続を確認しています…（V3）")
-            openEntry(webView)
+            if current == nil { stop("本人確認を開始できませんでした。（V10）") }
         }
 
         private func stop(_ message: String) {
             guard done != nil else { return }
             done = nil
+            current = nil
             report(message)
         }
 
@@ -151,15 +170,13 @@ struct OwnerAccess: View {
                 decisionHandler(.cancel)
                 return
             }
-            switch policy.permits(action.request, mainFrame: action.targetFrame?.isMainFrame == true) {
-            case .vercel, .callback, .entry:
+            let destination = policy.permits(action.request, mainFrame: true, automatic: action.navigationType == .other)
+            switch destination {
+            case .vercel, .callback, .entry, .returnToEntry:
                 decisionHandler(.allow)
-            case .returnToEntry:
-                current = nil
-                decisionHandler(.cancel)
-                checkEntry(webView)
             case .blocked:
-                stop("安全のため、この画面への移動を止めました。（V5）")
+                stop(policy.verifying ? "接続確認から別の画面への移動を止めました。（V16）"
+                                      : "安全のため、この画面への移動を止めました。（V5）")
                 decisionHandler(.cancel)
             }
         }
@@ -172,29 +189,37 @@ struct OwnerAccess: View {
                 decisionHandler(.cancel)
                 return
             }
-            if policy.accepts(http, mainFrame: response.isForMainFrame) {
+            switch policy.decision(for: http, mainFrame: response.isForMainFrame) {
+            case .connected:
                 done = nil
-                decisionHandler(.cancel)
-                ready()
-                return
-            }
-            switch policy.route(http.url) {
-            case .returnToEntry:
                 current = nil
                 decisionHandler(.cancel)
-                checkEntry(webView)
-            case .vercel:
+                ready()
+            case .verify:
+                current = nil
+                report("検証先への接続を確認しています…（V3）")
+                decisionHandler(.cancel)
+                DispatchQueue.main.async { [weak self, weak webView] in
+                    guard let self, let webView, self.done != nil, self.current == nil else { return }
+                    self.openEntry(webView)
+                }
+            case .showLogin:
                 report("Vercelで本人確認中です。（V1）")
                 decisionHandler(.allow)
             case .callback:
                 report("本人確認の結果を受け取っています…（V13）")
                 decisionHandler(.allow)
-            case .entry where http.statusCode == 401 && http.mimeType == "text/html":
+            case .showChallenge:
                 report("Vercelの本人確認が必要です。（V2）")
                 decisionHandler(.allow)
-            case .entry, .blocked:
-                stop(http.statusCode == 404 ? "検証先を開けません。受付時間をご確認ください。（V7）"
-                     : "検証先から接続の確認が取れませんでした。（V8）")
+            case .loop:
+                stop("接続確認で再び本人確認に戻ったため停止しました。（V4）")
+                decisionHandler(.cancel)
+            case .unavailable:
+                stop("検証先を開けません。受付時間をご確認ください。（V7）")
+                decisionHandler(.cancel)
+            case .rejected, .blocked:
+                stop("検証先から接続の確認が取れませんでした。（V8）")
                 decisionHandler(.cancel)
             }
         }
@@ -245,7 +270,7 @@ struct OwnerAccess: View {
 
     static func exchange(web: WKWebView, path: String, headers: [String:String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
         try Task.checkCancellation()
-        guard OriginalInputOptions.build == "43.2", !web.isLoading,
+        guard OriginalInputOptions.build == "43.3", !web.isLoading,
               let page = web.url, GuestTabsConfiguration()?.permits(page) == true,
               ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/device-check"].contains(path),
               headers == ["Content-Type":"application/json"], body.count <= 40960,
@@ -256,7 +281,7 @@ struct OwnerAccess: View {
         const response = await fetch(path, {
           method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
           referrerPolicy:'no-referrer', signal:AbortSignal.timeout(12000),
-          headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.2'}, body:payload
+          headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.3'}, body:payload
         });
         if (response.redirected || response.url !== host + path ||
             response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error('refused');

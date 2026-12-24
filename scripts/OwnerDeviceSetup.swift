@@ -38,7 +38,7 @@ struct OwnerDeviceSetup: View {
     }
 
     private func prepare() {
-        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.2" else { return }
+        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.3" else { return }
         let token = generation
         status = ""
         operation = Task {
@@ -56,7 +56,7 @@ struct OwnerDeviceSetup: View {
     }
 
     private func confirm() {
-        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.2",
+        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.3",
               !fingerprint.isEmpty, let config = GuestTabsConfiguration() else { return }
         let token = generation
         let expected = fingerprint

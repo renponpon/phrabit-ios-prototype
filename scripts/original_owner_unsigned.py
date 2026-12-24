@@ -9,7 +9,7 @@ BASE = "b635cb494f38d47042928965a9a369f996f2d034"
 UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
-BUILD = "43.2"
+BUILD = "43.3"
 PREVIEW_HOST = "owner-preview.vercel.app.invalid"
 LOGIN_HOST = "owner-auth.supabase.co.invalid"
 ORIGINS = {"PhrabitTabsOrigin": "https://" + PREVIEW_HOST, "PhrabitGuestAPIOrigin": "https://" + PREVIEW_HOST,
@@ -124,7 +124,7 @@ def connected(files):
     require("beta-web" in login[start:end] and "beta-voice" in login[start:end], "Unexpected login configuration")
     login = login[:start] + '''        guard web.absoluteString == OwnerAccess.origin, api == web,
               auth.absoluteString == "https://owner-auth.supabase.co.invalid",
-              OriginalInputOptions.build == "43.2" else { return nil }
+              OriginalInputOptions.build == "43.3" else { return nil }
 ''' + login[end:]
     login = replace(login, "    init?(", "    @MainActor init?(")
     start = login.index("        #if PHRABIT_TABS_DEVICE_ONLY", login.index("    func exchange("))

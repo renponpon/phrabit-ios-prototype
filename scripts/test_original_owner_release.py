@@ -30,22 +30,22 @@ class ReleasePolicy(unittest.TestCase):
                 patch.dict(sys.modules, {"account_distribution": transport}), \
                 patch.object(release.device, "protected_run") as audience:
             folder = Path(temp)
-            package = folder / "owner-43.2.ipa"
+            package = folder / "owner-43.3.ipa"
             main = "Payload/PhrabitCapture.app/"
 
-            def build(version="43.2", app=APP, profile=APP, extra=""):
+            def build(version="43.3", app=APP, profile=APP, extra=""):
                 with ZipFile(package, "w") as archive:
                     for prefix, identifier, grant in [(main, app, profile),
                             (main + "PlugIns/PhrabitCaptureControl.appex/", CONTROL, CONTROL)]:
                         info = dict(CFBundleIdentifier=identifier, CFBundleVersion=version, CFBundleDisplayName="検証専用",
-                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.2")
+                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.3")
                         archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
                         archive.writestr(prefix + "embedded.mobileprovision", grant.encode())
                     if extra:
                         archive.writestr(extra, b"other")
                 package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
 
-            for change in ({"version": "42.1"}, {"version": "43.1"}, {"app": "com.phrabit.app"}, {"profile": CONTROL},
+            for change in ({"version": "42.1"}, {"version": "43.1"}, {"version": "43.2"}, {"app": "com.phrabit.app"}, {"profile": CONTROL},
                            {"extra": "Payload/Other.app/Info.plist"}, {"extra": main + "sample.html"}):
                 build(**change)
                 self.assertRaises(ValueError, release.submit, folder)
@@ -117,8 +117,8 @@ class ReleasePolicy(unittest.TestCase):
         self.assertIn('CODE_SIGNING_REQUIRED: "NO"', result)
         self.assertEqual(result.count("PROVISIONING_PROFILE_SPECIFIER:"), 2)
         self.assertEqual(result.count(".invalid"), 3)
-        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.2", "42.1"),
-                       manifest.replace("43.2", "43.1"),
+        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.3", "42.1"),
+                       manifest.replace("43.3", "43.1"), manifest.replace("43.3", "43.2"),
                        manifest.replace("production", "development"), manifest.replace(ATTEST, "wrong"),
                        manifest + "\n    entitlements:\n", manifest.replace("NO", "YES")):
             self.assertRaises(ValueError, release.manual_settings, change, FAKE_TEAM, FAKE_IDS, rehearsal=True)
