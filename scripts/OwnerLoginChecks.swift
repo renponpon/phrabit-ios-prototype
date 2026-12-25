@@ -2,7 +2,58 @@ import Foundation
 
 @main
 struct OwnerLoginChecks {
+    static func checkDeviceRequests() {
+        let script = OwnerDeviceRoute.requestScript
+        for setting in ["method:'POST'", "credentials:'same-origin'", "mode:'same-origin'", "redirect:'error'",
+                        "referrerPolicy:'strict-origin'", "cache:'no-store'", "AbortSignal.timeout(12000)",
+                        "location.origin !== host", "location.href !== pageURL", "response.url !== host + path",
+                        "response.redirected", "dataset.phrabitStudy !== 'original-input'",
+                        "'X-Phrabit-Owner-Device':'43.3'", "status !== expected"] {
+            precondition(script.contains(setting))
+        }
+        precondition(script.components(separatedBy: "fetch(").count == 2)
+        precondition(!script.contains("document.cookie") && !script.contains("console."))
+        for path in ["/api/ios/guest/ready", "/api/ios/guest/capture", "/api/ios/guest/challenge?test=1",
+                     "https://test.invalid/api/ios/guest/register", "/api/ios/guest/device-check/"] {
+            precondition(OwnerDeviceRoute(rawValue: path) == nil)
+        }
+        let routes: [(OwnerDeviceRoute, String, Int)] = [(.challenge, "D1", 200), (.register, "D2", 201), (.confirm, "D3", 200)]
+        for (route, prefix, expected) in routes {
+            func reject(_ reply: [String: Any], _ suffix: String) {
+                do {
+                    _ = try route.validatedBody(reply)
+                    preconditionFailure("Accepted an invalid device response")
+                } catch let failure as OwnerDeviceRoute.Failure {
+                    precondition(failure.code == prefix + "-" + suffix)
+                } catch {
+                    preconditionFailure("Unexpected diagnostic")
+                }
+            }
+            precondition(route.expectedStatus == expected)
+            let body = try? route.validatedBody(["status": expected, "json": true, "body": "{}"])
+            precondition(body == Data("{}".utf8))
+            reject(["problem": "page"], "01")
+            reject(["problem": "transport"], "02")
+            reject(["problem": "timeout"], "03")
+            reject(["problem": "unexpected value"], "10")
+            reject(["status": 404, "json": false], "05")
+            reject(["status": 404, "json": true], "06")
+            for (status, reason) in [(401, "04"), (403, "04"), (408, "03"), (429, "07"), (500, "08"),
+                                     (503, "08"), (504, "03"), (400, "09"), (409, "09"), (302, "10"),
+                                     (expected == 200 ? 201 : 200, "10")] {
+                reject(["status": status, "json": true, "body": "{}"], reason)
+            }
+            reject(["status": expected, "json": false, "body": "{}"], "10")
+            reject(["status": expected, "json": true, "body": ""], "10")
+            reject(["status": expected, "json": true, "body": String(repeating: "字", count: 683)], "10")
+            reject(["status": expected, "json": true], "10")
+            reject([:], "10")
+        }
+        print("Owner device: strict origin-only policy, restricted routes and staged failures passed")
+    }
+
     static func main() {
+        checkDeviceRequests()
         let root = "https://check.example.invalid"
         let entry = root + "/api/ios/guest/ready"
         let login = "https://vercel.com/sso-api"

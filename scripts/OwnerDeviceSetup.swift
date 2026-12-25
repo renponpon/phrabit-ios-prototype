@@ -50,14 +50,21 @@ struct OwnerDeviceSetup: View {
                 guard generation == token, !Task.isCancelled else { return }
                 fingerprint = prepared
             } catch {
-                if generation == token { status = "キーを準備できません。アプリを削除せず、担当者にお知らせください。" }
+                if generation == token { status = "キーを準備できません（D0-01）。アプリを削除せず、担当者にお知らせください。" }
             }
         }
     }
 
+    private func reportFailure(_ code: String) {
+        status = "端末確認が完了していません（\(code)）。自動で再送しません。再操作やアプリの削除はせず、この番号をお知らせください。"
+    }
+
     private func confirm() {
-        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.3",
-              !fingerprint.isEmpty, let config = GuestTabsConfiguration() else { return }
+        guard phase == .active, operation == nil, !fingerprint.isEmpty else { return }
+        guard OriginalInputOptions.build == "43.3", let config = GuestTabsConfiguration() else {
+            reportFailure("D0-02")
+            return
+        }
         let token = generation
         let expected = fingerprint
         status = ""
@@ -69,10 +76,21 @@ struct OwnerDeviceSetup: View {
                         (try? store.read()?.fingerprint()) == expected
                 }, exchange: config.exchange)
                 let key = try await check.prepareWithoutAudio(allowEnrollment: true)
-                guard generation == token, !Task.isCancelled, try key.fingerprint() == expected else { return }
+                guard generation == token, !Task.isCancelled else { return }
+                guard try key.fingerprint() == expected else { throw GuestDeviceCheckError.invalidKey }
                 status = "同じキーで端末を確認しました。音声や文章は送っていません。"
             } catch {
-                if generation == token { status = "端末確認が完了していません。自動で再送しません。アプリは削除しないでください。" }
+                guard generation == token, !Task.isCancelled else { return }
+                switch error {
+                case let failure as OwnerDeviceRoute.Failure: reportFailure(failure.code)
+                case GuestDeviceCheckError.invalidKey, GuestDeviceCheckError.unsupportedKeyState,
+                     GuestDeviceCheckError.storageUnavailable: reportFailure("D0-03")
+                case GuestDeviceCheckError.invalidChallenge: reportFailure("D0-04")
+                case GuestDeviceCheckError.invalidProof: reportFailure("D0-05")
+                case GuestDeviceCheckError.unexpectedResponse, is DecodingError: reportFailure("D0-06")
+                case is CancellationError: reportFailure("D0-07")
+                default: reportFailure("D0-08")
+                }
             }
         }
     }

@@ -78,6 +78,86 @@ struct OwnerLoginPolicy {
     }
 }
 
+enum OwnerDeviceRoute: String {
+    case challenge = "/api/ios/guest/challenge"
+    case register = "/api/ios/guest/register"
+    case confirm = "/api/ios/guest/device-check"
+
+    var code: String {
+        switch self {
+        case .challenge: return "D1"
+        case .register: return "D2"
+        case .confirm: return "D3"
+        }
+    }
+
+    var expectedStatus: Int { self == .register ? 201 : 200 }
+
+    enum Issue: String {
+        case page = "01", transport = "02", timeout = "03", authentication = "04"
+        case gateway = "05", unavailable = "06", limited = "07", server = "08"
+        case rejected = "09", malformed = "10"
+    }
+
+    struct Failure: Error {
+        let route: OwnerDeviceRoute
+        let issue: Issue
+        var code: String { route.code + "-" + issue.rawValue }
+    }
+
+    func failure(_ issue: Issue) -> Failure { Failure(route: self, issue: issue) }
+
+    func validatedBody(_ reply: [String: Any]) throws -> Data {
+        if let problem = reply["problem"] as? String {
+            switch problem {
+            case "page": throw failure(.page)
+            case "timeout": throw failure(.timeout)
+            case "transport": throw failure(.transport)
+            default: throw failure(.malformed)
+            }
+        }
+        guard let status = reply["status"] as? Int, let json = reply["json"] as? Bool else {
+            throw failure(.malformed)
+        }
+        guard status == expectedStatus else {
+            switch status {
+            case 401, 403: throw failure(.authentication)
+            case 404: throw failure(json ? .unavailable : .gateway)
+            case 408, 504: throw failure(.timeout)
+            case 429: throw failure(.limited)
+            case 500...599: throw failure(.server)
+            case 400...499: throw failure(.rejected)
+            default: throw failure(.malformed)
+            }
+        }
+        guard json, let text = reply["body"] as? String, (1...2048).contains(text.utf8.count) else {
+            throw failure(.malformed)
+        }
+        return Data(text.utf8)
+    }
+
+    static let requestScript = #"""
+    if (location.origin !== host || location.href !== pageURL ||
+        document.documentElement.dataset.phrabitStudy !== 'original-input') return {problem:'page'};
+    try {
+      const response = await fetch(path, {
+        method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
+        referrerPolicy:'strict-origin', signal:AbortSignal.timeout(12000),
+        headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.3'}, body:payload
+      });
+      if (response.redirected || response.url !== host + path) return {problem:'page'};
+      const status = response.status;
+      const json = response.headers.get('content-type')?.split(';')[0] === 'application/json';
+      if (!json || status !== expected) return {status, json};
+      const body = await response.text();
+      if (body.length > 2048) return {problem:'size'};
+      return {status, json, body};
+    } catch (error) {
+      return {problem:error.name === 'TimeoutError' ? 'timeout' : 'transport'};
+    }
+    """#
+}
+
 #if os(iOS)
 import SwiftUI
 import WebKit
@@ -270,31 +350,25 @@ struct OwnerAccess: View {
 
     static func exchange(web: WKWebView, path: String, headers: [String:String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
         try Task.checkCancellation()
+        guard let route = OwnerDeviceRoute(rawValue: path) else { throw GuestDeviceCheckError.unsupported }
         guard OriginalInputOptions.build == "43.3", !web.isLoading,
               let page = web.url, GuestTabsConfiguration()?.permits(page) == true,
-              ["/api/ios/guest/challenge", "/api/ios/guest/register", "/api/ios/guest/device-check"].contains(path),
               headers == ["Content-Type":"application/json"], body.count <= 40960,
-              let payload = String(data: body, encoding: .utf8) else { throw GuestDeviceCheckError.unsupported }
-        let result = try await web.callAsyncJavaScript(#"""
-        if (location.origin !== host || location.href !== pageURL ||
-            document.documentElement.dataset.phrabitStudy !== 'original-input') throw Error('wrong page');
-        const response = await fetch(path, {
-          method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
-          referrerPolicy:'no-referrer', signal:AbortSignal.timeout(12000),
-          headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.3'}, body:payload
-        });
-        if (response.redirected || response.url !== host + path ||
-            response.headers.get('content-type')?.split(';')[0] !== 'application/json') throw Error('refused');
-        const text = await response.text();
-        if (text.length > 32768) throw Error('invalid size');
-        return {status:response.status,body:text};
-        """#, arguments: ["host":origin, "pageURL":page.absoluteString, "path":path, "payload":payload],
-            in: nil, contentWorld: .defaultClient)
+              let payload = String(data: body, encoding: .utf8) else { throw route.failure(.page) }
+        let result: Any?
+        do {
+            result = try await web.callAsyncJavaScript(OwnerDeviceRoute.requestScript,
+                arguments: ["host":origin, "pageURL":page.absoluteString, "path":route.rawValue,
+                            "payload":payload, "expected":route.expectedStatus],
+                in: nil, contentWorld: .defaultClient)
+        } catch {
+            try Task.checkCancellation()
+            throw route.failure(.transport)
+        }
         try Task.checkCancellation()
-        guard web.url == page, !web.isLoading, let reply = result as? [String:Any],
-              let status = reply["status"] as? Int, let text = reply["body"] as? String,
-              text.utf8.count <= 32768 else { throw GuestDeviceCheckError.unsupported }
-        return GuestCheckJSONAPI.Reply(status: status, body: Data(text.utf8))
+        guard web.url == page, !web.isLoading else { throw route.failure(.page) }
+        guard let reply = result as? [String:Any] else { throw route.failure(.malformed) }
+        return try GuestCheckJSONAPI.Reply(status: route.expectedStatus, body: route.validatedBody(reply))
     }
 }
 #endif
