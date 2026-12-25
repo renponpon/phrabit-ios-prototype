@@ -1,4 +1,4 @@
-name: Original 43.3 - approval required to sign and submit internal build
+name: Original 43.4 - approval required to sign and submit internal build
 on:
   workflow_dispatch:
     inputs:
@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       request_owner_review:
-        description: Request owner review for 43.3 only. Approval signs and submits to Apple without assigning testers.
+        description: Request owner review for 43.4 only. Approval signs and submits to Apple without assigning testers.
         required: true
         type: boolean
         default: false
@@ -42,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -B scripts/original_owner_release.py evidence
   owner:
-    name: Owner approval - sign 43.3 and submit internal only, no tester assignment
+    name: Owner approval - sign 43.4 and submit internal only, no tester assignment
     needs: evidence
     if: ${{ needs.evidence.result == 'success' && github.run_attempt == 1 && inputs.request_owner_review }}
     environment: ios-testflight
@@ -103,6 +103,6 @@ jobs:
           import os
           import shutil
           root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-          stage = root / "owner-43.3"
+          stage = root / "owner-43.4"
           if stage.exists() and stage.resolve() == stage and not stage.is_symlink():
               shutil.rmtree(stage)
