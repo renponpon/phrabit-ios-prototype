@@ -1,3 +1,4 @@
+import hashlib
 import io
 import plistlib
 import subprocess
@@ -10,6 +11,12 @@ UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
 BUILD = "43.4"
+DIAGNOSTIC_SWIFT = {
+    "IntegratedBridge.swift": "fb39ec2e05b702b84014a6eee6f044925b16c25406793e16c5965a7fb966278f",
+    "IntegratedSession.swift": "4dd26abda97e5e81499d9d487e1d87e62f31e2c45f60fe35bf7fc37c54f875d7",
+    "LocalTranslation.swift": "9871417f42aac579890f504a061bcd586ad29c938c74bd4a87a77e85bd622fa3",
+    "TrialTranslator.swift": "a51a515dbc32101e99efba1f45fca0b419776f0e5fb42de5f22bbe7adb867997",
+}
 PREVIEW_HOST = "owner-preview.vercel.app.invalid"
 LOGIN_HOST = "owner-auth.supabase.co.invalid"
 ORIGINS = {"PhrabitTabsOrigin": "https://" + PREVIEW_HOST, "PhrabitGuestAPIOrigin": "https://" + PREVIEW_HOST,
@@ -173,8 +180,24 @@ def connected(files):
     return files
 
 
-def prepare(repo, destination):
+def diagnostic_sources(repo, files):
+    candidate = files.copy()
+    for name, expected in DIAGNOSTIC_SWIFT.items():
+        relative = "OriginalInput/" + name
+        path = repo / "native/ios/OriginalUpdate" / relative
+        require(relative in files and path.is_file() and not path.is_symlink(), "Unexpected diagnostic source")
+        data = path.read_text(encoding="utf8").encode()
+        require(hashlib.sha256(data).hexdigest() == expected and data != files[relative], "Diagnostic mismatch: " + name)
+        require(not any(value in data.lower() for value in (b"com.phrabit.", b"https://", b"urlsession", b"nslog(")),
+                "Unexpected identity, connection or logging: " + name)
+        candidate[relative] = data
+    return candidate
+
+
+def prepare(repo, destination, *, diagnostics=False):
     files = connected(sources(repo))
+    if diagnostics:
+        files = diagnostic_sources(repo, files)
     icon = subprocess.check_output(["git", "show", BASE + ":public/icons/icon-512.png"], cwd=repo)
     destination.mkdir()
     icon_path = destination / "public/icons/icon-512.png"
@@ -206,9 +229,9 @@ def verify(bundle):
 
 
 if __name__ == "__main__":
-    require(len(sys.argv) == 3, "Expected stage or verify and path")
-    if sys.argv[1] == "stage":
-        prepare(Path.cwd(), Path(sys.argv[2]))
+    require(len(sys.argv) == 3, "Expected stage, stage-diagnostics or verify and path")
+    if sys.argv[1] in ("stage", "stage-diagnostics"):
+        prepare(Path.cwd(), Path(sys.argv[2]), diagnostics=sys.argv[1] == "stage-diagnostics")
     else:
         require(sys.argv[1] == "verify", "Unknown operation")
         verify(Path(sys.argv[2]))

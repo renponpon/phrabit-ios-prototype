@@ -183,18 +183,24 @@ final class IntegratedBridge: NSObject, WKScriptMessageHandlerWithReply {
                     try await self.session.stopInput(id: id)
                     replyHandler(true, nil)
                 case "translate":
-                    guard let source = consent?.source, source == body["source"] else { throw IntegratedSession.Issue.invalid }
-                    let allowed = body["route"] == "preferTerra" && body["direction"] == "ja-to-zh" && self.approved(source)
-                    let result = try await self.session.submit(body, confirmedText: source, permitsTerra: allowed)
-                    guard token == self.generation, self.validPage == page else { throw IntegratedSession.Issue.interrupted }
+                    let request = try IntegratedTranslationRequest(body, confirmedText: consent?.source)
+                    let allowed = request.route == "preferTerra" && request.direction == "ja-to-zh" && self.approved(request.source)
+                    let result = try await self.session.submit(request, permitsTerra: allowed) {
+                        token == self.generation && self.validPage == page
+                    }
+                    guard token == self.generation, self.validPage == page else { throw DeviceTranslationIssue.inactive }
                     if result["engine"] == "terra", let text = result["text"] {
-                        self.translationCompleted?(source, text)
+                        self.translationCompleted?(request.source, text)
                     }
                     replyHandler(result, nil)
                 default: throw IntegratedSession.Issue.invalid
                 }
             } catch {
                 if action == "start", token == self.generation, self.recording == id { self.recording = nil }
+                if let code = DeviceTranslationIssue.rejection(error, action: action, route: body["route"]) {
+                    replyHandler(nil, code)
+                    return
+                }
                 replyHandler(nil, "unavailable")
             }
         }

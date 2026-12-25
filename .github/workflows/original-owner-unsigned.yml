@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
           staging="$(mktemp -d "$RUNNER_TEMP/owner.XXXXXXXX")"
-          python3 -B scripts/original_owner_unsigned.py stage "$staging/source"
+          python3 -B scripts/original_owner_unsigned.py stage-diagnostics "$staging/source"
           echo "ORIGINAL_APP=$staging/source/native/ios/PhrabitCapture" >> "$GITHUB_ENV"
       - name: Test login routing without accounts or network
         shell: bash
@@ -40,7 +40,13 @@ jobs:
           set -euo pipefail
           swiftc -parse-as-library -warnings-as-errors "$ORIGINAL_APP/OriginalInput/OwnerAccess.swift" scripts/OwnerLoginChecks.swift -o "$RUNNER_TEMP/OwnerLoginChecks"
           "$RUNNER_TEMP/OwnerLoginChecks"
-      - name: Test core and device checks, build without signing
+      - name: Check translation readiness and failures without calling a translator
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -warnings-as-errors "$ORIGINAL_APP/OriginalInput/LocalTranslation.swift" scripts/OwnerTranslationChecks.swift -o "$RUNNER_TEMP/OwnerTranslationChecks"
+          "$RUNNER_TEMP/OwnerTranslationChecks"
+      - name: Test core and device checks, build unsigned diagnostic candidate only
         shell: bash
         run: |
           set -euo pipefail
@@ -54,7 +60,7 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/OriginalDerived" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$log"
           test -s "$log"
-          if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then
+          if grep -E 'warning:.*ImplicitStrongCapture|(GuestTabsApp|IntegratedBridge|IntegratedSession|LocalTranslation|TrialTranslator)\.swift:[0-9]+:[0-9]+: warning:' "$log"; then
             echo "Unexpected Swift warning in the original app"
             exit 1
           fi

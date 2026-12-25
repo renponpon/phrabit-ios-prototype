@@ -17,12 +17,27 @@ enum LabTarget: String, CaseIterable {
     }
 }
 
-enum LabOutcome: String, Codable {
-    case ok, notReady, notInstalled, unsupported, cancelled, noText, unidentified
-    case empty, engine, interrupted, other
+enum DeviceTranslationIssue: String, Error, CaseIterable {
+    case mismatch = "T05-01"
+    case request = "T05-02"
+    case busy = "T05-03"
+    case inactive = "T05-04"
+    case languageMissing = "T05-11"
+    case languageUnsupported = "T05-12"
+    case notReady = "T05-21"
+    case notInstalled = "T05-22"
+    case unsupported = "T05-23"
+    case noText = "T05-24"
+    case unidentified = "T05-25"
+    case engine = "T05-26"
+    case service = "T05-27"
+    case cancelled = "T05-28"
+    case other = "T05-29"
+    case empty = "T05-31"
+    case output = "T05-32"
 
     @available(iOS 26.4, macOS 26.4, *)
-    static func failure(_ error: Error) -> Self {
+    static func engineFailure(_ error: Error) -> Self {
         switch error {
         case is CancellationError, TranslationError.alreadyCancelled: return .cancelled
         case TranslationError.notInstalled: return .notInstalled
@@ -32,135 +47,92 @@ enum LabOutcome: String, Codable {
         case TranslationError.unableToIdentifyLanguage: return .unidentified
         case TranslationError.internalError: return .engine
         case let cocoa as CocoaError where cocoa.code == .xpcConnectionInterrupted || cocoa.code == .xpcConnectionInvalid:
-            return .interrupted
+            return .service
         default: return .other
         }
     }
 
-    var retryable: Bool {
-        switch self {
-        case .notReady, .empty, .engine, .interrupted: return true
-        default: return false
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .ok: return "訳文を取得"
-        case .notReady: return "翻訳の準備が未完了"
-        case .notInstalled: return "言語データが利用不可"
-        case .unsupported: return "非対応の言語・組み合わせ"
-        case .cancelled: return "翻訳処理が中断"
-        case .noText: return "翻訳対象なし"
-        case .unidentified: return "入力言語を判別できません"
-        case .empty: return "訳文が空"
-        case .engine: return "翻訳エンジンの内部エラー"
-        case .interrupted: return "端末内の翻訳サービスが中断"
-        case .other: return "その他の翻訳エラー"
-        }
+    static func rejection(_ error: Error, action: String, route: String?) -> String? {
+        guard action == "translate", route == "device" else { return nil }
+        if error is CancellationError { return Self.cancelled.rawValue }
+        return (error as? Self)?.rawValue
     }
 }
 
-struct LabAttempt: Codable {
-    let outcome: LabOutcome
-    let startMs: Double
-    let readyMs: Double?
-    let callMs: Double?
-    var readyChecks: Int? = nil
+struct IntegratedTranslationRequest {
+    let id: UUID
+    let rawID: String
+    let source: String
+    let direction: String
+    let route: String
 
-    var endMs: Double { startMs + (readyMs ?? 0) + (callMs ?? 0) }
+    init(_ message: [String: String], confirmedText: String?) throws {
+        guard message.count == 5, message["action"] == "translate",
+              let rawID = message["id"], let id = UUID(uuidString: rawID),
+              let source = message["source"], (1...500).contains(source.utf16.count),
+              !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let direction = message["direction"], ["ja-to-zh", "ja-to-en", "zh-to-ja", "en-to-ja"].contains(direction),
+              let route = message["route"], route == "device" || route == "preferTerra" && direction == "ja-to-zh"
+        else { throw DeviceTranslationIssue.request }
+        guard let confirmedText, source == confirmedText else { throw DeviceTranslationIssue.mismatch }
+        self.id = id
+        self.rawID = rawID
+        self.source = source
+        self.direction = direction
+        self.route = route
+    }
 }
 
-struct LabReply {
-    let attempt: LabAttempt
-    let text: String?
-}
-
-
-enum LabAvailability: String, Codable {
+enum LabAvailability {
     case installed, missing, unsupported
 
     @MainActor
-    static func history(recheck: Bool, elapsedMs: () -> Double, sleep: (Double) async throws -> Void,
-                        probe: () async throws -> Self) async throws -> [Self] {
-        var states: [Self] = []
-        let policy: LabReadiness = recheck ? .language : .once
-        _ = try await policy.check(elapsedMs: elapsedMs, sleep: sleep) {
-            let state = try await probe()
-            states.append(state)
-            return state != .unsupported
+    static func resolve(wait: (Int) async throws -> Void, probe: () async throws -> Self) async throws -> Self {
+        var latest = Self.unsupported
+        for checkpoint in [0, 200, 700] {
+            try Task.checkCancellation()
+            if checkpoint > 0 { try await wait(checkpoint) }
+            try Task.checkCancellation()
+            latest = try await probe()
+            try Task.checkCancellation()
+            if latest == .installed { break }
         }
-        return states
+        return latest
+    }
+
+    func requireInstalled() throws {
+        switch self {
+        case .installed: return
+        case .missing: throw DeviceTranslationIssue.languageMissing
+        case .unsupported: throw DeviceTranslationIssue.languageUnsupported
+        }
     }
 }
 
 enum LabReadiness {
-    case skip, once, recovery, language
-
     @MainActor
-    func check(elapsedMs: () -> Double, sleep: (Double) async throws -> Void,
-               probe: () async throws -> Bool) async throws -> (ready: Bool, checks: Int) {
-        let checkpoints: [Int]
-        switch self {
-        case .skip: return (true, 0)
-        case .once: checkpoints = [0]
-        case .language: checkpoints = [0, 200, 700]
-        case .recovery: checkpoints = [0, 80, 200, 400, 700, 1100, 1550, 2000, 2500, 3000]
-        }
-        var checks = 0
-        for checkpoint in checkpoints {
+    static func translateOnce(wait: (Int) async throws -> Void, ready: () async throws -> Bool,
+                              validate: @MainActor () throws -> Void, translate: () async throws -> String) async throws -> String {
+        for checkpoint in [0, 80, 200, 400, 700, 1100, 1550, 2000, 2500, 3000] {
             try Task.checkCancellation()
-            if checkpoint > 0 {
-                let remaining = Double(checkpoint) - elapsedMs()
-                guard remaining > 0 else { continue }
-                try await sleep(remaining)
-                try Task.checkCancellation()
-            }
-            checks += 1
-            let ready = try await probe()
+            if checkpoint > 0 { try await wait(checkpoint) }
             try Task.checkCancellation()
-            if ready { return (true, checks) }
+            try validate()
+            guard try await ready() else { continue }
+            try Task.checkCancellation()
+            try validate()
+            let response = try await translate()
+            try Task.checkCancellation()
+            try validate()
+            let text = response.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw DeviceTranslationIssue.empty }
+            return text
         }
-        return (false, checks)
+        try Task.checkCancellation()
+        try validate()
+        throw DeviceTranslationIssue.notReady
     }
 }
-
-@MainActor
-final class LabRecovery {
-    private var started = false
-    private var retried = false
-    private var previousInputError = false
-    private(set) var stopped = false
-
-    func translate(_ source: String, attempt: (String, LabReadiness) async throws -> LabReply,
-                   restart: () async throws -> Void) async throws -> [LabReply] {
-        try Task.checkCancellation()
-        guard !stopped else { return [] }
-        var reply = try await attempt(source, started ? .skip : .once)
-        started = true
-        var replies = [reply]
-        try Task.checkCancellation()
-        if !retried && reply.attempt.outcome.retryable {
-            retried = true
-            try await restart()
-            try Task.checkCancellation()
-            reply = try await attempt(source, .recovery)
-            replies.append(reply)
-            try Task.checkCancellation()
-        }
-        switch reply.attempt.outcome {
-        case .ok:
-            previousInputError = false
-        case .noText, .unidentified:
-            stopped = previousInputError || replies.count > 1
-            previousInputError = true
-        default:
-            stopped = true
-        }
-        return replies
-    }
-}
-
 
 enum LabReading {
     static func mandarin(_ text: String) -> String? {
