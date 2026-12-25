@@ -28,7 +28,7 @@ CHECK_STEP = "Rehearse owner distribution policy without signing"
 ROOT = Path("native/ios/PhrabitCapture")
 FAKE_TEAM = "SYNTHETIC0"
 FAKE_IDS = {APP: "10000000-0000-0000-0000-000000000000", CONTROL: "20000000-0000-0000-0000-000000000000"}
-require(APP == device.APP == source.OWNER and source.BUILD == "43.4", "Not owner 43.4")
+require(APP == device.APP == source.OWNER and source.BUILD == "43.5", "Not owner 43.5")
 
 
 def check_run(run, jobs, head, now):
@@ -45,7 +45,9 @@ def check_run(run, jobs, head, now):
             and job["conclusion"] == "success", "Wrong Mac build")
     steps = [step["name"] for step in job["steps"] if step["conclusion"] == "success"]
     require(steps.count("Test login routing without accounts or network") ==
-            steps.count("Test core and device checks, build without signing") == steps.count(CHECK_STEP) == 1,
+            steps.count("Check translation readiness and failures without calling a translator") ==
+            steps.count("Test core and device checks, build unsigned diagnostic candidate only") ==
+            steps.count(CHECK_STEP) == 1,
             "Missing unsigned or distribution checks")
     age = now - datetime.fromisoformat(job["completed_at"].replace("Z", "+00:00"))
     require(timedelta() <= age <= timedelta(hours=72), "Recheck this revision")
@@ -130,7 +132,7 @@ def check_manifest(text):
             and main.count("PRODUCT_BUNDLE_IDENTIFIER: " + APP + "\n") == 1
             and control.count("PRODUCT_BUNDLE_IDENTIFIER: " + CONTROL + "\n") == 1
             and text.count("CFBundleDisplayName: 検証専用\n") == 2 and 'MARKETING_VERSION: "1.0"' in main
-            and 'CURRENT_PROJECT_VERSION: "43.4"' in main and 'PhrabitOriginalBuild: "43.4"' in main
+            and 'CURRENT_PROJECT_VERSION: "43.5"' in main and 'PhrabitOriginalBuild: "43.5"' in main
             and main.count(ATTEST) == 1 and ATTEST + ": production\n" in main and ATTEST not in control
             and "entitlements:" not in control and 'PhrabitTextPilotHost: ""' in main
             and "DEVELOPMENT_TEAM" not in text and "PROVISIONING_PROFILE" not in text
@@ -164,7 +166,7 @@ def prepare(root, team, assignments, *, rehearsal):
     device.protected_run("xcodegen", "generate", "--spec", spec, cwd=root, purpose="Project generation failed")
     grants = plistlib.loads((root / "Generated/GuestTabs.entitlements").read_bytes())
     require(grants == {ATTEST: "production"}, "Unexpected generated grants")
-    common = {"CURRENT_PROJECT_VERSION": "43.4", "MARKETING_VERSION": "1.0",
+    common = {"CURRENT_PROJECT_VERSION": "43.5", "MARKETING_VERSION": "1.0",
               "CODE_SIGNING_ALLOWED": "NO" if rehearsal else "YES"}
     expected = {APP: {**common, "CODE_SIGN_ENTITLEMENTS": "Generated/GuestTabs.entitlements"},
                 CONTROL: {**common, "CODE_SIGN_ENTITLEMENTS": "", "APPLICATION_EXTENSION_API_ONLY": "YES"}}
@@ -180,9 +182,9 @@ def check_signed(bundle, team, assignments, settings):
     for identifier, item in ((APP, bundle), (CONTROL, plugins[0])):
         info = plistlib.loads((item / "Info.plist").read_bytes())
         require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                and info["CFBundleVersion"] == "43.4" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
+                and info["CFBundleVersion"] == "43.5" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
         if identifier == APP:
-            require(info["PhrabitOriginalBuild"] == "43.4" and all(info.get(key) == value for key, value in settings.items())
+            require(info["PhrabitOriginalBuild"] == "43.5" and all(info.get(key) == value for key, value in settings.items())
                     and [scheme for entry in info["CFBundleURLTypes"] for scheme in entry["CFBundleURLSchemes"]] == [APP],
                     "Wrong protected connection or callback")
         else:
@@ -218,7 +220,7 @@ def sign_owner(destination):
         def verify(bundle, expected_team, expected_profiles):
             check_signed(bundle, expected_team, expected_profiles, settings)
 
-        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.4.ipa")
+        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.5.ipa")
 
     device.with_identity(root, team, NAMES, check_profile, export)
 
@@ -239,18 +241,18 @@ def check_package(package):
         for identifier, prefix in [(APP, main), (CONTROL, control)]:
             info = plistlib.loads(archive.read(prefix + "Info.plist"))
             require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                    and info["CFBundleVersion"] == "43.4" and info["CFBundleShortVersionString"] == "1.0",
+                    and info["CFBundleVersion"] == "43.5" and info["CFBundleShortVersionString"] == "1.0",
                     "Wrong build or bundle")
             require(hashlib.sha256(archive.read(prefix + "embedded.mobileprovision")).hexdigest() == PROFILES[identifier],
                     "Unreviewed distribution profile")
             if identifier == APP:
-                require(info.get("PhrabitOriginalBuild") == "43.4", "Wrong original build")
+                require(info.get("PhrabitOriginalBuild") == "43.5", "Wrong original build")
 
 
 def submit(destination):
     from account_distribution import upload
 
-    package = destination / "owner-43.4.ipa"
+    package = destination / "owner-43.5.ipa"
     check_package(package)
     device.protected_run("node", Path(__file__).with_name("owner_internal.mjs"), purpose="Audience or build changed")
     with (destination / "submission-attempt").open("xb"):
@@ -280,7 +282,7 @@ def main():
         check_evidence()
         return
     require(sys.platform == "darwin" and os.getenv("GITHUB_JOB") == "owner", "Owner approval required")
-    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.4"
+    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.5"
     if sys.argv[1:] == ["stage"]:
         source.prepare(Path.cwd(), destination)
     elif sys.argv[1:] == ["profiles"]:

@@ -10,7 +10,7 @@ BASE = "b635cb494f38d47042928965a9a369f996f2d034"
 UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
-BUILD = "43.4"
+BUILD = "43.5"
 DIAGNOSTIC_SWIFT = {
     "IntegratedBridge.swift": "fb39ec2e05b702b84014a6eee6f044925b16c25406793e16c5965a7fb966278f",
     "IntegratedSession.swift": "4dd26abda97e5e81499d9d487e1d87e62f31e2c45f60fe35bf7fc37c54f875d7",
@@ -131,7 +131,7 @@ def connected(files):
     require("beta-web" in login[start:end] and "beta-voice" in login[start:end], "Unexpected login configuration")
     login = login[:start] + '''        guard web.absoluteString == OwnerAccess.origin, api == web,
               auth.absoluteString == "https://owner-auth.supabase.co.invalid",
-              OriginalInputOptions.build == "43.4" else { return nil }
+              OriginalInputOptions.build == "43.5" else { return nil }
 ''' + login[end:]
     login = replace(login, "    init?(", "    @MainActor init?(")
     start = login.index("        #if PHRABIT_TABS_DEVICE_ONLY", login.index("    func exchange("))
@@ -194,10 +194,8 @@ def diagnostic_sources(repo, files):
     return candidate
 
 
-def prepare(repo, destination, *, diagnostics=False):
-    files = connected(sources(repo))
-    if diagnostics:
-        files = diagnostic_sources(repo, files)
+def prepare(repo, destination):
+    files = diagnostic_sources(repo, connected(sources(repo)))
     icon = subprocess.check_output(["git", "show", BASE + ":public/icons/icon-512.png"], cwd=repo)
     destination.mkdir()
     icon_path = destination / "public/icons/icon-512.png"
@@ -229,9 +227,9 @@ def verify(bundle):
 
 
 if __name__ == "__main__":
-    require(len(sys.argv) == 3, "Expected stage, stage-diagnostics or verify and path")
-    if sys.argv[1] in ("stage", "stage-diagnostics"):
-        prepare(Path.cwd(), Path(sys.argv[2]), diagnostics=sys.argv[1] == "stage-diagnostics")
+    require(len(sys.argv) == 3, "Expected stage-diagnostics or verify and path")
+    if sys.argv[1] == "stage-diagnostics":
+        prepare(Path.cwd(), Path(sys.argv[2]))
     else:
         require(sys.argv[1] == "verify", "Unknown operation")
         verify(Path(sys.argv[2]))

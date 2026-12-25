@@ -51,7 +51,7 @@ struct OwnerLoginPolicy {
 
     func accepts(_ response: HTTPURLResponse, mainFrame: Bool) -> Bool {
         mainFrame && response.url?.absoluteString == entry && response.statusCode == 200 &&
-            response.mimeType == "text/plain" && response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.4"
+            response.mimeType == "text/plain" && response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.5"
     }
 
     mutating func decision(for response: HTTPURLResponse, mainFrame: Bool) -> Decision {
@@ -143,7 +143,7 @@ enum OwnerDeviceRoute: String {
       const response = await fetch(path, {
         method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
         referrerPolicy:'strict-origin', signal:AbortSignal.timeout(12000),
-        headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.4'}, body:payload
+        headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.5'}, body:payload
       });
       if (response.redirected || response.url !== host + path) return {problem:'page'};
       const status = response.status;
@@ -351,7 +351,7 @@ struct OwnerAccess: View {
     static func exchange(web: WKWebView, path: String, headers: [String:String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
         try Task.checkCancellation()
         guard let route = OwnerDeviceRoute(rawValue: path) else { throw GuestDeviceCheckError.unsupported }
-        guard OriginalInputOptions.build == "43.4", !web.isLoading,
+        guard OriginalInputOptions.build == "43.5", !web.isLoading,
               let page = web.url, GuestTabsConfiguration()?.permits(page) == true,
               headers == ["Content-Type":"application/json"], body.count <= 40960,
               let payload = String(data: body, encoding: .utf8) else { throw route.failure(.page) }

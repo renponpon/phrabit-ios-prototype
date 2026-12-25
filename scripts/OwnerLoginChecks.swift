@@ -8,7 +8,7 @@ struct OwnerLoginChecks {
                         "referrerPolicy:'strict-origin'", "cache:'no-store'", "AbortSignal.timeout(12000)",
                         "location.origin !== host", "location.href !== pageURL", "response.url !== host + path",
                         "response.redirected", "dataset.phrabitStudy !== 'original-input'",
-                        "'X-Phrabit-Owner-Device':'43.4'", "status !== expected"] {
+                        "'X-Phrabit-Owner-Device':'43.5'", "status !== expected"] {
             precondition(script.contains(setting))
         }
         precondition(script.components(separatedBy: "fetch(").count == 2)
@@ -61,7 +61,7 @@ struct OwnerLoginChecks {
         let valid = URLRequest(url: URL(string: entry)!)
         let policy = OwnerLoginPolicy(entry: entry)
 
-        func response(_ address: String, status: Int = 200, marker: String? = "43.4",
+        func response(_ address: String, status: Int = 200, marker: String? = "43.5",
                       type: String = "text/plain; charset=utf-8") -> HTTPURLResponse {
             var fields = ["Content-Type": type]
             fields["X-Phrabit-Ready"] = marker
@@ -73,7 +73,7 @@ struct OwnerLoginChecks {
         precondition(policy.permits(valid, mainFrame: false, automatic: true) == .blocked)
         precondition(policy.accepts(response(entry), mainFrame: true))
         precondition(!policy.accepts(response(entry), mainFrame: false))
-        for marker: String? in [nil, "", "42.1", "43.1", "43.2", "43.3", "43.4, 43.3"] {
+        for marker: String? in [nil, "", "42.1", "43.1", "43.2", "43.3", "43.4", "43.5, 43.4"] {
             precondition(!policy.accepts(response(entry, marker: marker), mainFrame: true))
         }
         for status in [204, 302, 401, 403, 404, 500] {
@@ -111,7 +111,7 @@ struct OwnerLoginChecks {
                 precondition(repeated.decision(for: response(address), mainFrame: true) == .loop)
                 precondition(repeated.decision(for: response(login), mainFrame: true) == .loop)
                 precondition(repeated.decision(for: response(entry, marker: nil), mainFrame: true) == .rejected)
-                precondition(repeated.decision(for: response(entry, marker: "43.3"), mainFrame: true) == .rejected)
+                precondition(repeated.decision(for: response(entry, marker: "43.4"), mainFrame: true) == .rejected)
                 precondition(check.decision(for: response(entry), mainFrame: true) == .connected)
             }
             for status in [302, 401, 403, 500] {
