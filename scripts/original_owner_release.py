@@ -28,7 +28,7 @@ CHECK_STEP = "Rehearse owner distribution policy without signing"
 ROOT = Path("native/ios/PhrabitCapture")
 FAKE_TEAM = "SYNTHETIC0"
 FAKE_IDS = {APP: "10000000-0000-0000-0000-000000000000", CONTROL: "20000000-0000-0000-0000-000000000000"}
-require(APP == device.APP == source.OWNER and source.BUILD == "43.5", "Not owner 43.5")
+require(APP == device.APP == source.OWNER and source.BUILD == "43.6", "Not owner 43.6")
 
 
 def check_run(run, jobs, head, now):
@@ -126,13 +126,68 @@ def check_grants(grants, identifier, team):
             and set(grants.get("keychain-access-groups", [])) <= {identity}, "Wrong signed identity or sharing")
 
 
+def export_inputs(root, build):
+    entries = {}
+    for path in root.rglob("*"):
+        require(not path.is_symlink(), "Unexpected link in owner inputs")
+        if not path.is_file():
+            continue
+        name = path.relative_to(root).as_posix()
+        if name.startswith(("Core/Tests/", "GuestAttest/Tests/")):
+            continue
+        data = path.read_bytes()
+        if not name.endswith(".png"):
+            data = data.replace(b"\r\n", b"\n")
+        if name in {"guest-tabs.yml", "GuestBeta/GuestTabsConfiguration.swift",
+                    "OriginalInput/OwnerAccess.swift", "OriginalInput/OwnerDeviceSetup.swift", "OriginalInput/OwnerTerra.swift"}:
+            data = data.replace(build.encode(), b"{build}")
+        entries[name] = hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+REHEARSAL_INPUTS = "41f83ffdca085eb3ac37ff9aa0838a555e43ccbf0a2a0db0075144910f2b0620"
+REVIEWED_INPUTS = "efe2ce3c321b5d930770eefd221acba80e54eeefbe9572cc46b20a6df475c350"
+
+
+def check_export_inputs(root):
+    require(APP == "com.phrabit.check0c618a72" and CONTROL == APP + ".control"
+            and export_inputs(root, source.BUILD) == REHEARSAL_INPUTS,
+            "Review owner encryption, dependencies and distribution before declaring an exemption")
+
+
+def check_export_info(identifier, info):
+    key = "ITSAppUsesNonExemptEncryption"
+    require(identifier in NAMES and "ITSEncryptionExportComplianceCode" not in info
+            and (info.get(key) is False if identifier == APP else key not in info),
+            "Wrong owner export declaration")
+
+
+def project_lock(root):
+    return root / "PhrabitCapture.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+
+def check_dependencies(root):
+    def pins(path):
+        data = json.loads(path.read_bytes())["pins"]
+        require(len(data) == 7 and len({item["identity"] for item in data}) == 7, "Unexpected dependency set")
+        return sorted(data, key=lambda item: item["identity"])
+
+    resolved = pins(project_lock(root))
+    require(resolved == pins(root / "Core/Package.resolved") and
+            hashlib.sha256(json.dumps(resolved, sort_keys=True).encode()).hexdigest() ==
+            "e4cd3a58d52aba7d2fd69ecab1dc05ab161087e1ba7461e70cab59facf5a16f0",
+            "Resolved dependencies changed; review export declaration")
+
+
 def check_manifest(text):
     main, control = text.split("\n  PhrabitCaptureControl:\n")
+    require("ITSAppUsesNonExemptEncryption" not in text and "ITSEncryptionExportComplianceCode" not in text,
+            "Unexpected preconfigured declaration")
     require(text.count(APP) == 3 and text.count("PRODUCT_BUNDLE_IDENTIFIER:") == 2
             and main.count("PRODUCT_BUNDLE_IDENTIFIER: " + APP + "\n") == 1
             and control.count("PRODUCT_BUNDLE_IDENTIFIER: " + CONTROL + "\n") == 1
             and text.count("CFBundleDisplayName: 検証専用\n") == 2 and 'MARKETING_VERSION: "1.0"' in main
-            and 'CURRENT_PROJECT_VERSION: "43.5"' in main and 'PhrabitOriginalBuild: "43.5"' in main
+            and 'CURRENT_PROJECT_VERSION: "43.6"' in main and 'PhrabitOriginalBuild: "43.6"' in main
             and main.count(ATTEST) == 1 and ATTEST + ": production\n" in main and ATTEST not in control
             and "entitlements:" not in control and 'PhrabitTextPilotHost: ""' in main
             and "DEVELOPMENT_TEAM" not in text and "PROVISIONING_PROFILE" not in text
@@ -153,6 +208,8 @@ def manual_settings(text, team, assignments, *, rehearsal):
     settings = ["CODE_SIGN_STYLE: Manual", "DEVELOPMENT_TEAM: " + team, "CODE_SIGN_IDENTITY: Apple Distribution",
                 '"CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Distribution']
     text = replace(text, unsigned, (unsigned if rehearsal else "") + "".join("    " + line + "\n" for line in settings))
+    marker = '        PhrabitTextPilotHost: ""\n'
+    text = replace(text, marker, marker + "        ITSAppUsesNonExemptEncryption: false\n")
     for identifier, uuid in assignments.items():
         line = "        PRODUCT_BUNDLE_IDENTIFIER: " + identifier + "\n"
         values = settings + ["PROVISIONING_PROFILE_SPECIFIER: " + uuid]
@@ -161,17 +218,25 @@ def manual_settings(text, team, assignments, *, rehearsal):
 
 
 def prepare(root, team, assignments, *, rehearsal):
+    if rehearsal:
+        check_export_inputs(root)
     spec = root / "guest-tabs.yml"
     spec.write_text(manual_settings(spec.read_text(), team, assignments, rehearsal=rehearsal))
     device.protected_run("xcodegen", "generate", "--spec", spec, cwd=root, purpose="Project generation failed")
+    for identifier, name in [(APP, "App-Info.plist"), (CONTROL, "Control-Info.plist")]:
+        check_export_info(identifier, plistlib.loads((root / "Generated" / name).read_bytes()))
+    lock = project_lock(root)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_bytes((root / "Core/Package.resolved").read_bytes())
     grants = plistlib.loads((root / "Generated/GuestTabs.entitlements").read_bytes())
     require(grants == {ATTEST: "production"}, "Unexpected generated grants")
-    common = {"CURRENT_PROJECT_VERSION": "43.5", "MARKETING_VERSION": "1.0",
+    common = {"CURRENT_PROJECT_VERSION": "43.6", "MARKETING_VERSION": "1.0",
               "CODE_SIGNING_ALLOWED": "NO" if rehearsal else "YES"}
     expected = {APP: {**common, "CODE_SIGN_ENTITLEMENTS": "Generated/GuestTabs.entitlements"},
                 CONTROL: {**common, "CODE_SIGN_ENTITLEMENTS": "", "APPLICATION_EXTENSION_API_ONLY": "YES"}}
     errors = device.effective_settings(root, team, assignments, extra=expected)
     require(not errors, "Unexpected Xcode values: " + ", ".join(errors))
+    check_dependencies(root)
 
 
 def check_signed(bundle, team, assignments, settings):
@@ -181,10 +246,11 @@ def check_signed(bundle, team, assignments, settings):
             and not list(bundle.rglob("*.html")), "Unexpected embedded app or sample")
     for identifier, item in ((APP, bundle), (CONTROL, plugins[0])):
         info = plistlib.loads((item / "Info.plist").read_bytes())
+        check_export_info(identifier, info)
         require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                and info["CFBundleVersion"] == "43.5" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
+                and info["CFBundleVersion"] == "43.6" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
         if identifier == APP:
-            require(info["PhrabitOriginalBuild"] == "43.5" and all(info.get(key) == value for key, value in settings.items())
+            require(info["PhrabitOriginalBuild"] == "43.6" and all(info.get(key) == value for key, value in settings.items())
                     and [scheme for entry in info["CFBundleURLTypes"] for scheme in entry["CFBundleURLSchemes"]] == [APP],
                     "Wrong protected connection or callback")
         else:
@@ -202,9 +268,11 @@ def check_signed(bundle, team, assignments, settings):
 
 
 def sign_owner(destination):
+    require(REHEARSAL_INPUTS == REVIEWED_INPUTS, "43.6 is unsigned only until the new device proof has been reviewed")
     settings = origins(os.environ.pop("PB_ORIGINAL_431_ORIGINS"))
     team = os.environ.pop("APPLE_TEAM_ID")
     root = destination / ROOT
+    check_export_inputs(root)
     for index, identifier in enumerate(NAMES):
         profile = root.parent / f"{index}.mobileprovision"
         require(hashlib.sha256(profile.read_bytes()).hexdigest() == PROFILES[identifier], "Unreviewed profile")
@@ -218,9 +286,10 @@ def sign_owner(destination):
         prepare(project, identity, assignments, rehearsal=False)
 
         def verify(bundle, expected_team, expected_profiles):
+            check_dependencies(project)
             check_signed(bundle, expected_team, expected_profiles, settings)
 
-        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.5.ipa")
+        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.6.ipa")
 
     device.with_identity(root, team, NAMES, check_profile, export)
 
@@ -240,19 +309,20 @@ def check_package(package):
                         for name in paths), "Unexpected package targets")
         for identifier, prefix in [(APP, main), (CONTROL, control)]:
             info = plistlib.loads(archive.read(prefix + "Info.plist"))
+            check_export_info(identifier, info)
             require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                    and info["CFBundleVersion"] == "43.5" and info["CFBundleShortVersionString"] == "1.0",
+                    and info["CFBundleVersion"] == "43.6" and info["CFBundleShortVersionString"] == "1.0",
                     "Wrong build or bundle")
             require(hashlib.sha256(archive.read(prefix + "embedded.mobileprovision")).hexdigest() == PROFILES[identifier],
                     "Unreviewed distribution profile")
             if identifier == APP:
-                require(info.get("PhrabitOriginalBuild") == "43.5", "Wrong original build")
+                require(info.get("PhrabitOriginalBuild") == "43.6", "Wrong original build")
 
 
 def submit(destination):
     from account_distribution import upload
 
-    package = destination / "owner-43.5.ipa"
+    package = destination / "owner-43.6.ipa"
     check_package(package)
     device.protected_run("node", Path(__file__).with_name("owner_internal.mjs"), purpose="Audience or build changed")
     with (destination / "submission-attempt").open("xb"):
@@ -282,7 +352,7 @@ def main():
         check_evidence()
         return
     require(sys.platform == "darwin" and os.getenv("GITHUB_JOB") == "owner", "Owner approval required")
-    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.5"
+    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.6"
     if sys.argv[1:] == ["stage"]:
         source.prepare(Path.cwd(), destination)
     elif sys.argv[1:] == ["profiles"]:

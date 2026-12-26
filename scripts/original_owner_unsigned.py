@@ -10,7 +10,7 @@ BASE = "b635cb494f38d47042928965a9a369f996f2d034"
 UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
-BUILD = "43.5"
+BUILD = "43.6"
 DIAGNOSTIC_SWIFT = {
     "IntegratedBridge.swift": "fb39ec2e05b702b84014a6eee6f044925b16c25406793e16c5965a7fb966278f",
     "IntegratedSession.swift": "4dd26abda97e5e81499d9d487e1d87e62f31e2c45f60fe35bf7fc37c54f875d7",
@@ -131,7 +131,7 @@ def connected(files):
     require("beta-web" in login[start:end] and "beta-voice" in login[start:end], "Unexpected login configuration")
     login = login[:start] + '''        guard web.absoluteString == OwnerAccess.origin, api == web,
               auth.absoluteString == "https://owner-auth.supabase.co.invalid",
-              OriginalInputOptions.build == "43.5" else { return nil }
+              OriginalInputOptions.build == "43.6" else { return nil }
 ''' + login[end:]
     login = replace(login, "    init?(", "    @MainActor init?(")
     start = login.index("        #if PHRABIT_TABS_DEVICE_ONLY", login.index("    func exchange("))
@@ -160,10 +160,40 @@ def connected(files):
             connection?.invalidate()
         }
         decisionHandler(action.targetFrame?.isMainFrame''')
+    app = replace(app, "private var connection: DailyConnection?", "private var connection: OwnerTerra?")
+    app = replace(app, "phrabit.tabs.original.text-consent-v2", "phrabit.owner.436.text-consent-v1")
+    start = app.index("    func connect(_ page: PilotBrowser)")
+    end = app.index("    #endif", start)
+    require("connection = DailyConnection(" in app[start:end], "Unexpected connection")
+    app = app[:start] + '''    func connect(_ key: GuestAttestKey) {
+        disconnect()
+        guard let config, let web, config.permits(web.url), input != nil, inputSettings, active, !loggingIn,
+              (try? betaStore.read()) == key, let marker = try? config.betaConsentMarker(for: key) else {
+            connectionFailed = true
+            return
+        }
+        UserDefaults.standard.set(marker, forKey: consentKey)
+        connection = OwnerTerra(web: web, key: key) { [weak self] in self?.canUseTerra == true }
+        refreshInput()
+    }
+''' + app[end:]
+    app = replace(app, "guard explanationAvailable, explanationID == nil, deadline", "guard let proofPage = web, canUseTerra, explanationAvailable, explanationID == nil, deadline")
+    app = replace(app, """self?.explanationID == identifier && self?.explanationAvailable == true
+            }, exchange: config.exchange)""", """self?.explanationID == identifier && self?.explanationAvailable == true && self?.canUseTerra == true
+            }, exchange: { path, headers, body in
+                try await OwnerAccess.exchange(web: proofPage, path: path, headers: headers, body: body)
+            })""")
     write("GuestBeta/GuestTabsApp.swift", app)
     options = read("OriginalInput/OriginalInputOptions.swift")
     options = replace(options,"struct OriginalInputSettings: View {","struct OriginalInputSettings: View {\n    let ownerWeb: WKWebView")
-    write("OriginalInput/OriginalInputOptions.swift", replace(options, "OwnerDeviceSetup()", "OwnerDeviceSetup(ownerWeb: ownerWeb)"))
+    options = replace(options, "let useTerra: (PilotBrowser)", "let useTerra: (GuestAttestKey)")
+    for line in ["    @StateObject private var browser = PilotBrowser()", "    @State private var accepting = false",
+                 "    @State private var opened = false", "    @State private var handedOff = false",
+                 "            .onDisappear { if !handedOff { browser.close() } }"]:
+        options = replace(options, line + "\n", "")
+    write("OriginalInput/OriginalInputOptions.swift", replace(options, "OwnerDeviceSetup()",
+          "OwnerDeviceSetup(ownerWeb: ownerWeb, useTerra: useTerra, disableTerra: disableTerra)"))
+    write("OriginalInput/OwnerTerra.swift", Path(__file__).with_name("OwnerTerra.swift").read_text(encoding="utf8"))
     setup = read("OriginalInput/OwnerDeviceSetup.swift")
     setup = replace(setup, "import SwiftUI", "import SwiftUI\nimport WebKit")
     setup = replace(setup, "struct OwnerDeviceSetup: View {", "struct OwnerDeviceSetup: View {\n    let ownerWeb: WKWebView")
@@ -191,6 +221,19 @@ def diagnostic_sources(repo, files):
         require(not any(value in data.lower() for value in (b"com.phrabit.", b"https://", b"urlsession", b"nslog(")),
                 "Unexpected identity, connection or logging: " + name)
         candidate[relative] = data
+    bridge = "OriginalInput/IntegratedBridge.swift"
+    candidate[bridge] = replace(candidate[bridge].decode(),
+        "                    let request = try IntegratedTranslationRequest(body, confirmedText: consent?.source)",
+        """                    var fields = body
+                    let service = body["route"] == "preferTerra" ? self.online() as? OwnerTerra : nil
+                    if body["route"] == "preferTerra" {
+                        guard let service, let source = body["source"], body["direction"] == "ja-to-zh",
+                              self.approved(source), source == consent?.source else { throw IntegratedSession.Issue.invalid }
+                        try service.authorize(id, account: fields.removeValue(forKey: "accountId"),
+                                              bearer: fields.removeValue(forKey: "authorization"), source: source)
+                    }
+                    defer { service?.discard(id) }
+                    let request = try IntegratedTranslationRequest(fields, confirmedText: consent?.source)""").encode()
     return candidate
 
 

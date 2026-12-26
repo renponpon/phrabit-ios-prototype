@@ -51,7 +51,7 @@ struct OwnerLoginPolicy {
 
     func accepts(_ response: HTTPURLResponse, mainFrame: Bool) -> Bool {
         mainFrame && response.url?.absoluteString == entry && response.statusCode == 200 &&
-            response.mimeType == "text/plain" && response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.5"
+            response.mimeType == "text/plain" && response.value(forHTTPHeaderField: "X-Phrabit-Ready") == "43.6"
     }
 
     mutating func decision(for response: HTTPURLResponse, mainFrame: Bool) -> Decision {
@@ -143,7 +143,7 @@ enum OwnerDeviceRoute: String {
       const response = await fetch(path, {
         method:'POST', credentials:'same-origin', mode:'same-origin', cache:'no-store', redirect:'error',
         referrerPolicy:'strict-origin', signal:AbortSignal.timeout(12000),
-        headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.5'}, body:payload
+        headers:{'Content-Type':'application/json','X-Phrabit-Owner-Device':'43.6'}, body:payload
       });
       if (response.redirected || response.url !== host + path) return {problem:'page'};
       const status = response.status;
@@ -167,7 +167,7 @@ struct OwnerAccess: View {
     static let host = "owner-preview.vercel.app.invalid"
     static let origin = "https://" + host
     static let entry = origin + "/api/ios/guest/ready"
-    static let storage = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "1993C26A-D4A6-4397-9E87-77E3A0EA8790")!)
+    static let storage = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "AA7A1266-BDC1-4D58-BB6B-7E0DD1D20DD1")!)
     let connected: () -> Void
     @State private var status = "本人確認の画面を開いています…（V0）"
 
@@ -351,7 +351,7 @@ struct OwnerAccess: View {
     static func exchange(web: WKWebView, path: String, headers: [String:String], body: Data) async throws -> GuestCheckJSONAPI.Reply {
         try Task.checkCancellation()
         guard let route = OwnerDeviceRoute(rawValue: path) else { throw GuestDeviceCheckError.unsupported }
-        guard OriginalInputOptions.build == "43.5", !web.isLoading,
+        guard OriginalInputOptions.build == "43.6", !web.isLoading,
               let page = web.url, GuestTabsConfiguration()?.permits(page) == true,
               headers == ["Content-Type":"application/json"], body.count <= 40960,
               let payload = String(data: body, encoding: .utf8) else { throw route.failure(.page) }

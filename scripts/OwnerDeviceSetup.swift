@@ -2,6 +2,9 @@ import SwiftUI
 
 @MainActor
 struct OwnerDeviceSetup: View {
+    let useTerra: (GuestAttestKey) -> Void
+    let disableTerra: () -> Void
+    @State private var accepting = false
     @Environment(\.scenePhase) private var phase
     @State private var fingerprint = ""
     @State private var status = ""
@@ -11,14 +14,16 @@ struct OwnerDeviceSetup: View {
 
     var body: some View {
         Section("検証専用・端末の確認") {
-            Text("音声認識と翻訳は端末内のみです。端末確認では録音・翻訳・解説の生成をしません。")
+            Text("本人限定・日本国内の18歳以上。登録済み端末の証明をAppleと検証先に送ります。音声認識は端末内で、音声は送りません。")
             if fingerprint.isEmpty {
                 Button("このアプリのキー指紋を表示") { prepare() }
             } else {
                 Text(fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
-                Text("初回はこの指紋を担当者へ伝えてください。本人用の確認枠が開いたら、端末の証明をAppleと検証先に送ります。")
-                Button("同意して登録・再確認") { confirm() }
+                Text("Terraでは「送信」を押したときだけ日本語をOpenAIに送ります。解説はログインメニューで別に同意した場合だけ、翻訳後に原文・訳文・読みをGeminiに送ります。")
+                Toggle("条件を満たし、文章の送信に同意する", isOn: $accepting)
+                Button("登録済みの端末を確認してTerraを使う") { confirm() }.disabled(!accepting)
             }
+            Button("端末内だけで使う") { disableTerra(); accepting = false; status = "Terraを切断しました。" }
             if operation != nil { ProgressView() }
             if !status.isEmpty { Text(status) }
         }
@@ -38,15 +43,15 @@ struct OwnerDeviceSetup: View {
     }
 
     private func prepare() {
-        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.5" else { return }
+        guard phase == .active, operation == nil, OriginalInputOptions.build == "43.6" else { return }
         let token = generation
         status = ""
         operation = Task {
             defer { if generation == token { operation = nil } }
             do {
-                let offline = GuestCheckJSONAPI { _, _ in throw GuestDeviceCheckError.unsupported }
-                let flow = GuestDeviceCheckFlow(provider: AppleGuestAttest(), keyStore: store, api: offline)
-                let prepared = try await flow.prepare()
+                guard let key = try store.read(), key.phase == .registered else { throw GuestDeviceCheckError.invalidKey }
+                try Task.checkCancellation()
+                let prepared = try key.fingerprint()
                 guard generation == token, !Task.isCancelled else { return }
                 fingerprint = prepared
             } catch {
@@ -60,8 +65,8 @@ struct OwnerDeviceSetup: View {
     }
 
     private func confirm() {
-        guard phase == .active, operation == nil, !fingerprint.isEmpty else { return }
-        guard OriginalInputOptions.build == "43.5", let config = GuestTabsConfiguration() else {
+        guard phase == .active, operation == nil, accepting, !fingerprint.isEmpty else { return }
+        guard OriginalInputOptions.build == "43.6", let config = GuestTabsConfiguration() else {
             reportFailure("D0-02")
             return
         }
@@ -75,10 +80,11 @@ struct OwnerDeviceSetup: View {
                     generation == token && !Task.isCancelled && phase == .active &&
                         (try? store.read()?.fingerprint()) == expected
                 }, exchange: config.exchange)
-                let key = try await check.prepareWithoutAudio(allowEnrollment: true)
+                let key = try await check.prepareWithoutAudio(allowEnrollment: false)
                 guard generation == token, !Task.isCancelled else { return }
                 guard try key.fingerprint() == expected else { throw GuestDeviceCheckError.invalidKey }
-                status = "同じキーで端末を確認しました。音声や文章は送っていません。"
+                useTerra(key)
+                status = "登録済み端末を確認しました。閉じて「Terra」の表示をご確認ください。"
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
                 switch error {

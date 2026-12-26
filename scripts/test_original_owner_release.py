@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import plistlib
 import sys
@@ -30,23 +31,26 @@ class ReleasePolicy(unittest.TestCase):
                 patch.dict(sys.modules, {"account_distribution": transport}), \
                 patch.object(release.device, "protected_run") as audience:
             folder = Path(temp)
-            package = folder / "owner-43.5.ipa"
+            package = folder / "owner-43.6.ipa"
             main = "Payload/PhrabitCapture.app/"
 
-            def build(version="43.5", app=APP, profile=APP, extra=""):
+            def build(version="43.6", app=APP, profile=APP, extra="", exempt_flag=False):
                 with ZipFile(package, "w") as archive:
                     for prefix, identifier, grant in [(main, app, profile),
                             (main + "PlugIns/PhrabitCaptureControl.appex/", CONTROL, CONTROL)]:
                         info = dict(CFBundleIdentifier=identifier, CFBundleVersion=version, CFBundleDisplayName="検証専用",
-                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.5")
+                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.6")
+                        if prefix == main and exempt_flag is not None:
+                            info["ITSAppUsesNonExemptEncryption"] = exempt_flag
                         archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
                         archive.writestr(prefix + "embedded.mobileprovision", grant.encode())
                     if extra:
                         archive.writestr(extra, b"other")
                 package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
 
-            for change in ({"version": "42.1"}, {"version": "43.1"}, {"version": "43.2"}, {"version": "43.3"}, {"version": "43.4"},
-                           {"app": "com.phrabit.app"}, {"profile": CONTROL},
+            for change in ({"version": "42.1"}, {"version": "43.1"}, {"version": "43.2"}, {"version": "43.3"}, {"version": "43.4"}, {"version": "43.5"},
+                           {"app": "com.phrabit.app"}, {"profile": CONTROL}, {"exempt_flag": True},
+                           {"exempt_flag": None}, {"exempt_flag": "false"}, {"exempt_flag": 0},
                            {"extra": "Payload/Other.app/Info.plist"}, {"extra": main + "sample.html"}):
                 build(**change)
                 self.assertRaises(ValueError, release.submit, folder)
@@ -63,6 +67,68 @@ class ReleasePolicy(unittest.TestCase):
             self.assertRaises(TimeoutError, release.submit, folder)
             self.assertRaises(FileExistsError, release.submit, folder)
             transport.upload.assert_called_once_with(package)
+
+    def test_436_is_unsigned_only(self):
+        self.assertRaisesRegex(ValueError, "unsigned only", release.sign_owner, None)
+
+    def test_build_number_only_keeps_the_reviewed_declaration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            staging = Path(folder) / "staging"
+            release.source.prepare(Path(__file__).resolve().parents[1], staging)
+            root = staging / release.ROOT
+            release.check_export_inputs(root)
+            for name in ("guest-tabs.yml", "GuestBeta/GuestTabsConfiguration.swift",
+                         "OriginalInput/OwnerAccess.swift", "OriginalInput/OwnerDeviceSetup.swift", "OriginalInput/OwnerTerra.swift"):
+                path = root / name
+                path.write_bytes(path.read_bytes().replace(release.source.BUILD.encode(), b"99.9"))
+            with patch.object(release.source, "BUILD", "99.9"):
+                release.check_export_inputs(root)
+
+    def test_only_reviewed_owner_inputs_allow_the_declaration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            staging = Path(folder) / "staging"
+            release.source.prepare(Path(__file__).resolve().parents[1], staging)
+            root = staging / release.ROOT
+            release.check_export_inputs(root)
+            for name in ("Core/Package.swift", "Core/Package.resolved", "OriginalInput/IntegratedSession.swift",
+                         "guest-tabs.yml", "Control/PhrabitCaptureControl.swift"):
+                path = root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"changed")
+                self.assertRaises(ValueError, release.check_export_inputs, root)
+                path.write_bytes(original)
+            with patch.object(release, "APP", "com.phrabit.app"):
+                self.assertRaises(ValueError, release.check_export_inputs, root)
+            (root / "OriginalInput/Other.swift").write_text("import CryptoKit")
+            self.assertRaises(ValueError, release.check_export_inputs, root)
+
+    def test_unapproved_resolved_packages_stop_the_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lock = release.project_lock(root)
+            lock.parent.mkdir(parents=True)
+            (root / "Core").mkdir()
+            files = release.source.sources(Path(__file__).resolve().parents[1])
+            data = files["Core/Package.resolved"]
+            (root / "Core/Package.resolved").write_bytes(data)
+            lock.write_bytes(data)
+            release.check_dependencies(root)
+            resolved = json.loads(data)
+            resolved["pins"][0]["state"]["revision"] = "a" * 40
+            lock.write_text(json.dumps(resolved))
+            self.assertRaises(ValueError, release.check_dependencies, root)
+            (root / "Core/Package.resolved").write_bytes(lock.read_bytes())
+            self.assertRaises(ValueError, release.check_dependencies, root)
+
+    def test_only_app_declares_exemption_as_boolean(self):
+        flag = "ITSAppUsesNonExemptEncryption"
+        release.check_export_info(APP, {flag: False})
+        release.check_export_info(CONTROL, {})
+        for identifier in [APP, CONTROL]:
+            self.assertRaises(ValueError, release.check_export_info, identifier,
+                              {"ITSEncryptionExportComplianceCode": "test", flag: False})
+        self.assertRaises(ValueError, release.check_export_info, CONTROL, {flag: False})
+        self.assertRaises(ValueError, release.check_export_info, "com.phrabit.app", {flag: False})
 
     def test_profiles_cannot_cross_roles(self):
         now = datetime.now(timezone.utc)
@@ -118,9 +184,14 @@ class ReleasePolicy(unittest.TestCase):
         self.assertIn('CODE_SIGNING_REQUIRED: "NO"', result)
         self.assertEqual(result.count("PROVISIONING_PROFILE_SPECIFIER:"), 2)
         self.assertEqual(result.count(".invalid"), 3)
-        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.5", "42.1"),
-                       manifest.replace("43.5", "43.1"), manifest.replace("43.5", "43.2"),
-                       manifest.replace("43.5", "43.3"), manifest.replace("43.5", "43.4"),
+        self.assertEqual(result.count("ITSAppUsesNonExemptEncryption:"), 1)
+        self.assertIn("        ITSAppUsesNonExemptEncryption: false\n", result.split("\n  PhrabitCaptureControl:\n")[0])
+        for key in ("ITSAppUsesNonExemptEncryption", "ITSEncryptionExportComplianceCode"):
+            self.assertRaises(ValueError, release.manual_settings, manifest + key + ": false\n",
+                              FAKE_TEAM, FAKE_IDS, rehearsal=True)
+        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.6", "42.1"),
+                       manifest.replace("43.6", "43.1"), manifest.replace("43.6", "43.2"),
+                       manifest.replace("43.6", "43.3"), manifest.replace("43.6", "43.4"), manifest.replace("43.6", "43.5"),
                        manifest.replace("production", "development"), manifest.replace(ATTEST, "wrong"),
                        manifest + "\n    entitlements:\n", manifest.replace("NO", "YES")):
             self.assertRaises(ValueError, release.manual_settings, change, FAKE_TEAM, FAKE_IDS, rehearsal=True)
