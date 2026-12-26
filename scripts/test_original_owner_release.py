@@ -68,8 +68,10 @@ class ReleasePolicy(unittest.TestCase):
             self.assertRaises(FileExistsError, release.submit, folder)
             transport.upload.assert_called_once_with(package)
 
-    def test_436_is_unsigned_only(self):
-        self.assertRaisesRegex(ValueError, "unsigned only", release.sign_owner, None)
+    def test_signing_stops_before_credentials_on_unreviewed_input(self):
+        self.assertEqual(release.REVIEWED_INPUTS, release.REHEARSAL_INPUTS)
+        with patch.object(release, "REHEARSAL_INPUTS", "0" * 64), patch.object(release.os, "environ", {}):
+            self.assertRaisesRegex(ValueError, "Signing requires reviewed", release.sign_owner, None)
 
     def test_build_number_only_keeps_the_reviewed_declaration(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -91,6 +93,7 @@ class ReleasePolicy(unittest.TestCase):
             root = staging / release.ROOT
             release.check_export_inputs(root)
             for name in ("Core/Package.swift", "Core/Package.resolved", "OriginalInput/IntegratedSession.swift",
+                         "OriginalInput/OwnerTerra.swift", "GuestAttest/Package.swift",
                          "guest-tabs.yml", "Control/PhrabitCaptureControl.swift"):
                 path = root / name
                 original = path.read_bytes()

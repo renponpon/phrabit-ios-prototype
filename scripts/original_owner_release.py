@@ -146,7 +146,7 @@ def export_inputs(root, build):
 
 
 REHEARSAL_INPUTS = "41f83ffdca085eb3ac37ff9aa0838a555e43ccbf0a2a0db0075144910f2b0620"
-REVIEWED_INPUTS = "efe2ce3c321b5d930770eefd221acba80e54eeefbe9572cc46b20a6df475c350"
+REVIEWED_INPUTS = "41f83ffdca085eb3ac37ff9aa0838a555e43ccbf0a2a0db0075144910f2b0620"
 
 
 def check_export_inputs(root):
@@ -268,7 +268,7 @@ def check_signed(bundle, team, assignments, settings):
 
 
 def sign_owner(destination):
-    require(REHEARSAL_INPUTS == REVIEWED_INPUTS, "43.6 is unsigned only until the new device proof has been reviewed")
+    require(REHEARSAL_INPUTS == REVIEWED_INPUTS, "Signing requires reviewed encryption, dependencies and audience")
     settings = origins(os.environ.pop("PB_ORIGINAL_431_ORIGINS"))
     team = os.environ.pop("APPLE_TEAM_ID")
     root = destination / ROOT
