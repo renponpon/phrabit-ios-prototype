@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: verify-followup-only
+    name: verify-owner-437-unsigned
     if: ${{ inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
     runs-on: xcode-27
     timeout-minutes: 20
@@ -41,7 +41,6 @@ jobs:
           set -euo pipefail
           swiftc -parse-as-library -warnings-as-errors scripts/OwnerLessonGate.swift scripts/OwnerLessonChecks.swift -o "$RUNNER_TEMP/OwnerLessonChecks"
           "$RUNNER_TEMP/OwnerLessonChecks"
-          python3 -I -B scripts/owner_followup.py stage
       - name: Test login routing without accounts or network
         shell: bash
         run: |
