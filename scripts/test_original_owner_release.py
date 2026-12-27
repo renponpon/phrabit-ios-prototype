@@ -69,8 +69,9 @@ class ReleasePolicy(unittest.TestCase):
             transport.upload.assert_called_once_with(package)
 
     def test_signing_stops_before_credentials_on_unreviewed_input(self):
-        self.assertNotEqual(release.REVIEWED_INPUTS, release.REHEARSAL_INPUTS)
-        with patch.object(release.os, "environ", {}):
+        self.assertEqual(release.REVIEWED_INPUTS, release.REHEARSAL_INPUTS)
+        previous = "41f83ffdca085eb3ac37ff9aa0838a555e43ccbf0a2a0db0075144910f2b0620"
+        with patch.object(release, "REVIEWED_INPUTS", previous), patch.object(release.os, "environ", {}):
             self.assertRaisesRegex(ValueError, "Signing requires reviewed", release.sign_owner, None)
         with patch.object(release, "REHEARSAL_INPUTS", "0" * 64), patch.object(release.os, "environ", {}):
             self.assertRaisesRegex(ValueError, "Signing requires reviewed", release.sign_owner, None)

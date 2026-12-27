@@ -19,6 +19,7 @@ function entries() {
   rows[4].data.push({type:"builds", id:"459", attributes:{version:"43.3", buildAudienceType:"INTERNAL_ONLY"}});
   rows[4].data.push({type:"builds", id:"460", attributes:{version:"43.4", buildAudienceType:"INTERNAL_ONLY"}});
   rows[4].data.push({type:"builds", id:"461", attributes:{version:"43.5", buildAudienceType:"INTERNAL_ONLY"}});
+  rows[4].data.push({type:"builds", id:"462", attributes:{version:"43.6", buildAudienceType:"INTERNAL_ONLY"}});
   return rows;
 }
 
@@ -28,7 +29,7 @@ function mock(rows) {
     "/v1/apps/123/betaGroups?limit=2",
     "/v1/betaGroups/" + group + "/betaTesters?fields[betaTesters]=state&limit=2",
     "/v1/betaTesters?filter[apps]=123&fields[betaTesters]=state&limit=2",
-    "/v1/apps/123/builds?fields[builds]=version,buildAudienceType&limit=7",
+    "/v1/apps/123/builds?fields[builds]=version,buildAudienceType&limit=8",
   ];
   return async path => {
     assert.equal(path, paths.shift());
@@ -38,6 +39,7 @@ function mock(rows) {
 
 test("only the pinned manual internal audience is accepted", async () => {
   const rows = entries();
+  assert.equal(expected, "02dc1e616418dbc4e3fff0f11dc75bba03dd56f56cadc262291489fa6a3ae8bb");
   rows[4].data.reverse();
   await checkOwner(mock(rows), expected);
   assert.equal(rows.length, 0);
@@ -46,7 +48,7 @@ test("only the pinned manual internal audience is accepted", async () => {
 
 test("reject missing, multiple or paginated records at every stage", async () => {
   for (const index of entries().keys()) {
-    for (const change of [{data:[]}, {data:[{}, {}]}, {links:{next:"more"}}, {meta:{paging:{total:7}}}]) {
+    for (const change of [{data:[]}, {data:[{}, {}]}, {links:{next:"more"}}, {meta:{paging:{total:8}}}]) {
       const rows = entries();
       Object.assign(rows[index], change);
       await assert.rejects(checkOwner(mock(rows), expected), /mismatch/);
@@ -58,7 +60,7 @@ test("reject changed app, public or automatic groups, other people and repeat up
   for (const [index, change] of [
     [0, {bundleId:"com.phrabit.app"}], [0, {bundleId:"com.phrabit.accounts"}],
     [1, {isInternalGroup:false}], [1, {hasAccessToAllBuilds:true}], [1, {publicLinkEnabled:true}],
-    [2, {state:"INVITED"}], [3, {state:"INVITED"}], [4, {version:"43.6"}], [4, {buildAudienceType:"APP_STORE_ELIGIBLE"}],
+    [2, {state:"INVITED"}], [3, {state:"INVITED"}], [4, {version:"43.7"}], [4, {buildAudienceType:"APP_STORE_ELIGIBLE"}],
   ]) {
     const rows = entries();
     Object.assign(rows[index].data[0].attributes, change);
@@ -69,7 +71,7 @@ test("reject changed app, public or automatic groups, other people and repeat up
   await assert.rejects(checkOwner(mock(rows), expected), /mismatch/);
 });
 
-test("require exactly the six distinct previous internal builds, never the pending build", async () => {
+test("require exactly the seven distinct previous internal builds, never the pending build", async () => {
   for (const edit of [
     builds => builds.pop(),
     builds => { builds[2].id = builds[1].id; },
@@ -84,7 +86,11 @@ test("require exactly the six distinct previous internal builds, never the pendi
     builds => { builds[5].attributes.version = "43.4"; },
     builds => { builds[5].attributes.version = "43.6"; },
     builds => { builds[5].attributes.buildAudienceType = "APP_STORE_ELIGIBLE"; },
-    builds => builds.push({type:"builds", id:"462", attributes:{version:"43.6", buildAudienceType:"INTERNAL_ONLY"}}),
+    builds => { builds[6].id = builds[5].id; },
+    builds => { builds[6].attributes.version = "43.5"; },
+    builds => { builds[6].attributes.version = "43.7"; },
+    builds => { builds[6].attributes.buildAudienceType = "APP_STORE_ELIGIBLE"; },
+    builds => builds.push({type:"builds", id:"463", attributes:{version:"43.7", buildAudienceType:"INTERNAL_ONLY"}}),
     builds => { builds[1].id = builds[0].id; },
     builds => { builds[1].attributes.version = "1"; },
     builds => { builds[1].attributes.version = "43.4"; },

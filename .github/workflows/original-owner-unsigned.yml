@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: verify-owner-437-unsigned
+    name: verify
     if: ${{ inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
     runs-on: xcode-27
     timeout-minutes: 20
