@@ -31,15 +31,15 @@ class ReleasePolicy(unittest.TestCase):
                 patch.dict(sys.modules, {"account_distribution": transport}), \
                 patch.object(release.device, "protected_run") as audience:
             folder = Path(temp)
-            package = folder / "owner-43.7.ipa"
+            package = folder / "owner-43.8.ipa"
             main = "Payload/PhrabitCapture.app/"
 
-            def build(version="43.7", app=APP, profile=APP, extra="", exempt_flag=False):
+            def build(version="43.8", app=APP, profile=APP, extra="", exempt_flag=False):
                 with ZipFile(package, "w") as archive:
                     for prefix, identifier, grant in [(main, app, profile),
                             (main + "PlugIns/PhrabitCaptureControl.appex/", CONTROL, CONTROL)]:
                         info = dict(CFBundleIdentifier=identifier, CFBundleVersion=version, CFBundleDisplayName="検証専用",
-                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.7")
+                                    CFBundleShortVersionString="1.0", PhrabitOriginalBuild="43.8")
                         if prefix == main and exempt_flag is not None:
                             info["ITSAppUsesNonExemptEncryption"] = exempt_flag
                         archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
@@ -48,7 +48,7 @@ class ReleasePolicy(unittest.TestCase):
                         archive.writestr(extra, b"other")
                 package.with_suffix(".sha256").write_text(hashlib.sha256(package.read_bytes()).hexdigest())
 
-            for change in ({"version": "42.1"}, {"version": "43.1"}, {"version": "43.2"}, {"version": "43.3"}, {"version": "43.4"}, {"version": "43.5"}, {"version": "43.6"},
+            for change in ({"version": "42.1"}, {"version": "43.1"}, {"version": "43.2"}, {"version": "43.3"}, {"version": "43.4"}, {"version": "43.5"}, {"version": "43.6"}, {"version": "43.7"},
                            {"app": "com.phrabit.app"}, {"profile": CONTROL}, {"exempt_flag": True},
                            {"exempt_flag": None}, {"exempt_flag": "false"}, {"exempt_flag": 0},
                            {"extra": "Payload/Other.app/Info.plist"}, {"extra": main + "sample.html"}):
@@ -69,7 +69,9 @@ class ReleasePolicy(unittest.TestCase):
             transport.upload.assert_called_once_with(package)
 
     def test_signing_stops_before_credentials_on_unreviewed_input(self):
-        self.assertEqual(release.REVIEWED_INPUTS, release.REHEARSAL_INPUTS)
+        self.assertNotEqual(release.REVIEWED_INPUTS, release.REHEARSAL_INPUTS)
+        with patch.object(release.os, "environ", {}):
+            self.assertRaisesRegex(ValueError, "Signing requires reviewed", release.sign_owner, None)
         previous = "41f83ffdca085eb3ac37ff9aa0838a555e43ccbf0a2a0db0075144910f2b0620"
         with patch.object(release, "REVIEWED_INPUTS", previous), patch.object(release.os, "environ", {}):
             self.assertRaisesRegex(ValueError, "Signing requires reviewed", release.sign_owner, None)
@@ -82,12 +84,13 @@ class ReleasePolicy(unittest.TestCase):
         bridge = files["OriginalInput/IntegratedBridge.swift"]
         self.assertEqual(app.count(b"ownerLesson.consume("), 1)
         self.assertEqual(bridge.count(b"final class OwnerLessonGate"), 1)
-        self.assertIn(b"phrabit.owner.437.text-consent-v1", app)
-        self.assertIn(b"phrabit.owner.437.startAfterAuthentication", files["OriginalInput/OriginalInputOptions.swift"])
-        self.assertIn(b"C78F3108-0059-4A64-9AAB-CE8D7C9B4A08", files["OriginalInput/OwnerAccess.swift"])
+        self.assertIn(b"phrabit.owner.438.text-consent-v1", app)
+        self.assertIn(b"phrabit.owner.438.startAfterAuthentication", files["OriginalInput/OriginalInputOptions.swift"])
+        self.assertIn(b"10C88F59-7A1B-47DA-BC42-D5F5983340B6", files["OriginalInput/OwnerAccess.swift"])
+        self.assertNotIn(b"C78F3108-0059-4A64-9AAB-CE8D7C9B4A08", files["OriginalInput/OwnerAccess.swift"])
         self.assertNotIn(b"AA7A1266-BDC1-4D58-BB6B-7E0DD1D20DD1", files["OriginalInput/OwnerAccess.swift"])
         self.assertIn(b"KeychainGuestAttestKeyStore(scope: .firstEnrollmentProbe)", app)
-        self.assertEqual(files["guest-tabs.yml"].count(b"43.7"), 2)
+        self.assertEqual(files["guest-tabs.yml"].count(b"43.8"), 2)
 
     def test_build_number_only_preserves_rehearsal_inputs(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -208,9 +211,9 @@ class ReleasePolicy(unittest.TestCase):
         for key in ("ITSAppUsesNonExemptEncryption", "ITSEncryptionExportComplianceCode"):
             self.assertRaises(ValueError, release.manual_settings, manifest + key + ": false\n",
                               FAKE_TEAM, FAKE_IDS, rehearsal=True)
-        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.7", "42.1"),
-                       manifest.replace("43.7", "43.1"), manifest.replace("43.7", "43.2"),
-                       manifest.replace("43.7", "43.3"), manifest.replace("43.7", "43.4"), manifest.replace("43.7", "43.5"), manifest.replace("43.7", "43.6"),
+        for change in (manifest.replace(APP, "com.phrabit.app"), manifest.replace("43.8", "42.1"),
+                       manifest.replace("43.8", "43.1"), manifest.replace("43.8", "43.2"),
+                       manifest.replace("43.8", "43.3"), manifest.replace("43.8", "43.4"), manifest.replace("43.8", "43.5"), manifest.replace("43.8", "43.6"), manifest.replace("43.8", "43.7"),
                        manifest.replace("production", "development"), manifest.replace(ATTEST, "wrong"),
                        manifest + "\n    entitlements:\n", manifest.replace("NO", "YES")):
             self.assertRaises(ValueError, release.manual_settings, change, FAKE_TEAM, FAKE_IDS, rehearsal=True)
@@ -255,7 +258,7 @@ class ReleasePolicy(unittest.TestCase):
             incomplete = job["steps"][:index] + job["steps"][index + 1:]
             self.assertRaises(ValueError, release.check_run, run, {**jobs, "jobs": [{**job, "steps": incomplete}]}, head, now)
         for changes in ({"steps": job["steps"] + [job["steps"][1]]}, {"steps": job["steps"][1:]},
-                        {"name": "verify-owner-437-unsigned"}, {"name": "verify-followup-only"},
+                        {"name": "verify-owner-438-unsigned"}, {"name": "verify-owner-437-unsigned"}, {"name": "verify-followup-only"},
                         {"labels": ["other"]}, {"run_id": 2}, {"conclusion": "skipped"}):
             self.assertRaises(ValueError, release.check_run, run, {**jobs, "jobs": [{**job, **changes}]}, head, now)
         self.assertRaises(ValueError, release.check_run, run, jobs, head, now + timedelta(hours=73))

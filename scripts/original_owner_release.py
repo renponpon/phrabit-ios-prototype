@@ -28,7 +28,7 @@ CHECK_STEP = "Rehearse owner distribution policy without signing"
 ROOT = Path("native/ios/PhrabitCapture")
 FAKE_TEAM = "SYNTHETIC0"
 FAKE_IDS = {APP: "10000000-0000-0000-0000-000000000000", CONTROL: "20000000-0000-0000-0000-000000000000"}
-require(APP == device.APP == source.OWNER and source.BUILD == "43.7", "Not owner 43.7")
+require(APP == device.APP == source.OWNER and source.BUILD == "43.8", "Not owner 43.8")
 
 
 def check_run(run, jobs, head, now):
@@ -146,7 +146,7 @@ def export_inputs(root, build):
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
-REHEARSAL_INPUTS = "581954be6471ef9b9f8917d603b00d667a1762c3f6d47942e205b0c01eb7aa73"
+REHEARSAL_INPUTS = "887cbe38344d130d5f84fa106b4fb1947cc0e4f9e2b9438478a7651f11f94b55"
 REVIEWED_INPUTS = "581954be6471ef9b9f8917d603b00d667a1762c3f6d47942e205b0c01eb7aa73"
 
 
@@ -188,7 +188,7 @@ def check_manifest(text):
             and main.count("PRODUCT_BUNDLE_IDENTIFIER: " + APP + "\n") == 1
             and control.count("PRODUCT_BUNDLE_IDENTIFIER: " + CONTROL + "\n") == 1
             and text.count("CFBundleDisplayName: 検証専用\n") == 2 and 'MARKETING_VERSION: "1.0"' in main
-            and 'CURRENT_PROJECT_VERSION: "43.7"' in main and 'PhrabitOriginalBuild: "43.7"' in main
+            and 'CURRENT_PROJECT_VERSION: "43.8"' in main and 'PhrabitOriginalBuild: "43.8"' in main
             and main.count(ATTEST) == 1 and ATTEST + ": production\n" in main and ATTEST not in control
             and "entitlements:" not in control and 'PhrabitTextPilotHost: ""' in main
             and "DEVELOPMENT_TEAM" not in text and "PROVISIONING_PROFILE" not in text
@@ -231,7 +231,7 @@ def prepare(root, team, assignments, *, rehearsal):
     lock.write_bytes((root / "Core/Package.resolved").read_bytes())
     grants = plistlib.loads((root / "Generated/GuestTabs.entitlements").read_bytes())
     require(grants == {ATTEST: "production"}, "Unexpected generated grants")
-    common = {"CURRENT_PROJECT_VERSION": "43.7", "MARKETING_VERSION": "1.0",
+    common = {"CURRENT_PROJECT_VERSION": "43.8", "MARKETING_VERSION": "1.0",
               "CODE_SIGNING_ALLOWED": "NO" if rehearsal else "YES"}
     expected = {APP: {**common, "CODE_SIGN_ENTITLEMENTS": "Generated/GuestTabs.entitlements"},
                 CONTROL: {**common, "CODE_SIGN_ENTITLEMENTS": "", "APPLICATION_EXTENSION_API_ONLY": "YES"}}
@@ -249,9 +249,9 @@ def check_signed(bundle, team, assignments, settings):
         info = plistlib.loads((item / "Info.plist").read_bytes())
         check_export_info(identifier, info)
         require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                and info["CFBundleVersion"] == "43.7" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
+                and info["CFBundleVersion"] == "43.8" and info["CFBundleShortVersionString"] == "1.0", "Wrong app")
         if identifier == APP:
-            require(info["PhrabitOriginalBuild"] == "43.7" and all(info.get(key) == value for key, value in settings.items())
+            require(info["PhrabitOriginalBuild"] == "43.8" and all(info.get(key) == value for key, value in settings.items())
                     and [scheme for entry in info["CFBundleURLTypes"] for scheme in entry["CFBundleURLSchemes"]] == [APP],
                     "Wrong protected connection or callback")
         else:
@@ -290,7 +290,7 @@ def sign_owner(destination):
             check_dependencies(project)
             check_signed(bundle, expected_team, expected_profiles, settings)
 
-        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.7.ipa")
+        device.archive_internal(project, folder, identity, assignments, verify, destination / "owner-43.8.ipa")
 
     device.with_identity(root, team, NAMES, check_profile, export)
 
@@ -312,18 +312,18 @@ def check_package(package):
             info = plistlib.loads(archive.read(prefix + "Info.plist"))
             check_export_info(identifier, info)
             require(info["CFBundleIdentifier"] == identifier and info["CFBundleDisplayName"] == "検証専用"
-                    and info["CFBundleVersion"] == "43.7" and info["CFBundleShortVersionString"] == "1.0",
+                    and info["CFBundleVersion"] == "43.8" and info["CFBundleShortVersionString"] == "1.0",
                     "Wrong build or bundle")
             require(hashlib.sha256(archive.read(prefix + "embedded.mobileprovision")).hexdigest() == PROFILES[identifier],
                     "Unreviewed distribution profile")
             if identifier == APP:
-                require(info.get("PhrabitOriginalBuild") == "43.7", "Wrong original build")
+                require(info.get("PhrabitOriginalBuild") == "43.8", "Wrong original build")
 
 
 def submit(destination):
     from account_distribution import upload
 
-    package = destination / "owner-43.7.ipa"
+    package = destination / "owner-43.8.ipa"
     check_package(package)
     device.protected_run("node", Path(__file__).with_name("owner_internal.mjs"), purpose="Audience or build changed")
     with (destination / "submission-attempt").open("xb"):
@@ -354,7 +354,7 @@ def main():
         check_evidence()
         return
     require(sys.platform == "darwin" and os.getenv("GITHUB_JOB") == "owner", "Owner approval required")
-    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.7"
+    destination = Path(os.environ["RUNNER_TEMP"]) / "owner-43.8"
     if sys.argv[1:] == ["stage"]:
         source.prepare(Path.cwd(), destination)
     elif sys.argv[1:] == ["profiles"]:

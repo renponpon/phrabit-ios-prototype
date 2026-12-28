@@ -10,7 +10,7 @@ BASE = "b635cb494f38d47042928965a9a369f996f2d034"
 UPDATE = "0c618a72bbdfa0688fbb28ba5e7ef89aee8ee5f5"
 ORIGINAL = "com.phrabit.app"
 OWNER = "com.phrabit.check0c618a72"
-BUILD = "43.7"
+BUILD = "43.8"
 DIAGNOSTIC_SWIFT = {
     "IntegratedBridge.swift": "fb39ec2e05b702b84014a6eee6f044925b16c25406793e16c5965a7fb966278f",
     "IntegratedSession.swift": "4dd26abda97e5e81499d9d487e1d87e62f31e2c45f60fe35bf7fc37c54f875d7",
@@ -70,7 +70,7 @@ def owner_swift(name, count):
     text = Path(__file__).with_name(name).read_text(encoding="utf8")
     text = replace(text, "43.6", BUILD, count)
     if name == "OwnerAccess.swift":
-        text = replace(text, "AA7A1266-BDC1-4D58-BB6B-7E0DD1D20DD1", "C78F3108-0059-4A64-9AAB-CE8D7C9B4A08")
+        text = replace(text, "AA7A1266-BDC1-4D58-BB6B-7E0DD1D20DD1", "10C88F59-7A1B-47DA-BC42-D5F5983340B6")
     return text
 
 
@@ -139,7 +139,7 @@ def connected(files):
     require("beta-web" in login[start:end] and "beta-voice" in login[start:end], "Unexpected login configuration")
     login = login[:start] + '''        guard web.absoluteString == OwnerAccess.origin, api == web,
               auth.absoluteString == "https://owner-auth.supabase.co.invalid",
-              OriginalInputOptions.build == "43.7" else { return nil }
+              OriginalInputOptions.build == "43.8" else { return nil }
 ''' + login[end:]
     login = replace(login, "    init?(", "    @MainActor init?(")
     start = login.index("        #if PHRABIT_TABS_DEVICE_ONLY", login.index("    func exchange("))
@@ -255,17 +255,17 @@ def integrated_sources(repo):
     require({name: hashlib.sha256(files[name]).hexdigest() for name in lesson.OUTPUTS} == lesson.OUTPUTS,
             "Unreviewed lesson handoff")
     files[lesson.APP] = replace(files[lesson.APP].decode(), "phrabit.owner.436.text-consent-v1",
-                                "phrabit.owner.437.text-consent-v1").encode()
+                                "phrabit.owner.438.text-consent-v1").encode()
     options = "OriginalInput/OriginalInputOptions.swift"
     files[options] = replace(files[options].decode(), "phrabit.original.startAfterAuthentication",
-                             "phrabit.owner.437.startAfterAuthentication").encode()
+                             "phrabit.owner.438.startAfterAuthentication").encode()
     manifest = files["guest-tabs.yml"].decode()
     require(hashlib.sha256(files["guest-tabs.yml"]).hexdigest() ==
-            "b03bcd4a396e21fb01e6e0f617135cba21f78fc6e5409e2670670f1e63d2197e"
+            "e7994a323d8e28a7fdc13bb73d85bb9dca3f1baa1d1cc24c37a47ba19eb5d6e4"
             and 'CODE_SIGNING_ALLOWED: "NO"' in manifest and 'CODE_SIGNING_REQUIRED: "NO"' in manifest
-            and manifest.count(".invalid") == 3 and 'PhrabitOriginalBuild: "43.7"' in manifest,
+            and manifest.count(".invalid") == 3 and 'PhrabitOriginalBuild: "43.8"' in manifest,
             "Not the reviewed unsigned owner candidate")
-    require(not any(b"43.6" in data for name, data in files.items() if name.endswith((".swift", ".yml"))),
+    require(not any(b"43.6" in data or b"43.7" in data for name, data in files.items() if name.endswith((".swift", ".yml"))),
             "Stale owner build")
     return files
 
