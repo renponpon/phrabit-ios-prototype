@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { appleReader } from "./offline-owner.mjs";
 
 const bundle = "com.phrabit.check0c618a72";
-const owner = "9f3252a2e24c3d78555053aa9456ec0946fc1cf5069d5acb29344de5c5843fb1";
+const owner = "c18e1cd0d4517d376d1b1c2bfb024928ddc660aacdaa14d4c42d1d5904a97d8b";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function requireOwner(condition) {
@@ -19,7 +19,7 @@ function only(response, type) {
 }
 
 export function audience(app, group, person) {
-  return createHash("sha256").update(JSON.stringify([bundle, "43.8", app, group, person])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([bundle, "43.9", app, group, person])).digest("hex");
 }
 
 export async function checkOwner(read, expected) {
@@ -34,8 +34,8 @@ export async function checkOwner(read, expected) {
   const tester = only(await read("/v1/betaTesters?filter[apps]=" + app.id + "&fields[betaTesters]=state&limit=2"), "betaTesters");
   requireOwner(uuid.test(member.id) && member.id === tester.id && member.attributes.state === "INSTALLED" &&
     tester.attributes.state === "INSTALLED" && audience(app.id, group.id, tester.id) === expected);
-  const versions = ["1", "43.1", "43.2", "43.3", "43.4", "43.5", "43.6", "43.7"];
-  const previous = await read(path + "/builds?fields[builds]=version,buildAudienceType&limit=9");
+  const versions = ["1", "43.1", "43.2", "43.3", "43.4", "43.5", "43.6", "43.7", "43.8"];
+  const previous = await read(path + "/builds?fields[builds]=version,buildAudienceType&limit=10");
   requireOwner(Array.isArray(previous?.data) && previous.data.length === versions.length && !previous.links?.next &&
     (previous.meta?.paging?.total === undefined || previous.meta.paging.total === versions.length));
   requireOwner(previous.data.every(item => item?.type === "builds" && typeof item.id === "string" &&
@@ -58,7 +58,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       env.GITHUB_JOB === "owner" && env.GITHUB_ACTOR === "renponpon" && env.GITHUB_TRIGGERING_ACTOR === "renponpon" &&
       env.GITHUB_RUN_ATTEMPT === "1" && env.GITHUB_SHA === env.REVIEWED_HEAD && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA));
     await verifyDelivery(appleReader(env));
-    console.log("PASS: one installed owner, manual internal group, only previous internal builds 1, 43.1, 43.2, 43.3, 43.4, 43.5, 43.6 and 43.7 exist");
+    console.log("PASS: one installed owner, manual internal group, only previous internal builds 1, 43.1, 43.2, 43.3, 43.4, 43.5, 43.6, 43.7 and 43.8 exist");
   } catch {
     console.error("Cannot confirm the isolated app, owner and unused build. Stop without submitting.");
     process.exitCode = 1;
