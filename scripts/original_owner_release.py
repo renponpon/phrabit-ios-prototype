@@ -146,7 +146,7 @@ def export_inputs(root, build):
     return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
-REHEARSAL_INPUTS = "887cbe38344d130d5f84fa106b4fb1947cc0e4f9e2b9438478a7651f11f94b55"
+REHEARSAL_INPUTS = "d9265ce0dd909198ab6e95299255c7349a0e804b4e958a55ab8be67a6dc81197"
 REVIEWED_INPUTS = "887cbe38344d130d5f84fa106b4fb1947cc0e4f9e2b9438478a7651f11f94b55"
 
 

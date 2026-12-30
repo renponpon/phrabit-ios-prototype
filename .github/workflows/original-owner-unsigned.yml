@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: verify
+    name: verify-owner-voice-unsigned
     if: ${{ inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
     runs-on: xcode-27
     timeout-minutes: 20
@@ -35,6 +35,20 @@ jobs:
           staging="$(mktemp -d "$RUNNER_TEMP/owner.XXXXXXXX")"
           python3 -B scripts/original_owner_unsigned.py stage-diagnostics "$staging/source"
           echo "ORIGINAL_APP=$staging/source/native/ios/PhrabitCapture" >> "$GITHUB_ENV"
+      - name: Test single-use voice preparation without a network or account
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/VoicePreparation.swift"
+          {
+            echo 'import Foundation'
+            awk '/^struct GuestDeviceChallenge: Decodable/ { active=1 } /^    func clientDataHash/ { exit } active' "$ORIGINAL_APP/GuestAttest/Sources/PhrabitGuestAttest/GuestDeviceCheckFlow.swift"
+            echo '}'
+            echo '@MainActor'
+            sed -n '/^final class VoicePreparation /,$p' "$ORIGINAL_APP/OriginalInput/OwnerTerra.swift"
+          } > "$source"
+          MACOSX_DEPLOYMENT_TARGET=15.0 swiftc -parse-as-library -warnings-as-errors "$source" scripts/OwnerVoiceChecks.swift -o "$RUNNER_TEMP/OwnerVoiceChecks"
+          "$RUNNER_TEMP/OwnerVoiceChecks"
       - name: Test delayed one-use lesson handoff without signing
         shell: bash
         run: |

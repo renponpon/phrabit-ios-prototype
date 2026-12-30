@@ -63,6 +63,10 @@ def integrate_bridge(source):
                     }""", """                    if self.mayExplain?() == true {
                         self.lessonGate?.complete(grant, result: result, page: page)
                     }""")
+    source = edit(source, 'private var home: (id: UUID, language: String)?', 'private var home: (id: UUID, language: String, owner: String?)?')
+    source = edit(source, 'home = (id, language)', 'home = (id, language, body["prepareOwner"])')
+    source = edit(source, 'try await self.session.startInput(id: home.id, language: "ja", fromAuthenticatedShortcut: true)', 'try await self.session.startInput(id: home.id, language: "ja", fromAuthenticatedShortcut: true)\n                if self.generation == token, self.recording == home.id, self.validPage == page,\n                   let owner = home.owner, let transport = self.online() as? OwnerTerra {\n                    transport.prepareDevice(for: owner)\n                }')
+    source = edit(source, 'try await self.session.startInput(id: id, language: "ja", fromAuthenticatedShortcut: false)', 'try await self.session.startInput(id: id, language: "ja", fromAuthenticatedShortcut: false)\n                    if self.generation == token, self.recording == id, self.validPage == page,\n                       let owner = body["prepareOwner"], let transport = self.online() as? OwnerTerra {\n                        transport.prepareDevice(for: owner)\n                    }')
     gate = Path(__file__).with_name("OwnerLessonGate.swift").read_text(encoding="utf8")
     return source + "\n" + gate.removeprefix("import Foundation\n")
 
@@ -137,7 +141,7 @@ def candidate(files):
 
 OUTPUTS = {
     APP: "9522ae7ac75ee1dbb1b89d40ecaaf93282c64e296674902b8b4e62c6bd34b380",
-    BRIDGE: "57b5e7436661067463c002692a3a0618b7acf485bd75e1aeabb16f6df819724a",
+    BRIDGE: "5f6a662c13791037811999d7c6377480012430545376731b750a99aea2d88baf",
 }
 
 
