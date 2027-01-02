@@ -1,0 +1,113 @@
+name: Original preservation - manual unsigned check
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit
+        type: string
+        required: true
+      confirm_unsigned:
+        description: Standard public runner, unsigned checks only
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: ${{ inputs.confirm_unsigned && github.event.repository.private == false && github.repository == 'renponpon/phrabit-ios-prototype' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_commit }}
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare the preservation-only target in a temporary copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+          baseline=b635cb494f38d47042928965a9a369f996f2d034
+          git merge-base --is-ancestor "$baseline" HEAD
+          test "$(git rev-parse "$baseline:native/ios/PhrabitCapture/guest-tabs.yml")" = "6caf7978d7045db51c9ac4fef781d2bf3cb30bcb"
+          destination="$(mktemp -d "$RUNNER_TEMP/preservation.XXXXXXXX")"
+          git archive "$baseline" native/ios/PhrabitCapture public/icons/icon-512.png | tar -x -C "$destination"
+          app="$destination/native/ios/PhrabitCapture"
+          git show "HEAD:native/ios/OriginalPreservation/GuestTabsApp.swift" > "$app/GuestBeta/GuestTabsApp.swift"
+          echo "ORIGINAL_APP=$app" >> "$GITHUB_ENV"
+          cd "$app"
+          python3 - <<'PY'
+          from pathlib import Path
+          spec = Path("guest-tabs.yml")
+          content = spec.read_text(encoding="utf-8")
+          replacements = {
+              "      - GuestBeta\n": "      - GuestBeta/GuestTabsApp.swift\n",
+              "      - App/AudioRecorder.swift\n": "",
+              "      - App/CaptureM4AEncoder.swift\n": "",
+              "      - GuestAttest/Sources/PhrabitGuestAttest/GuestCheckJSONAPI.swift\n": "",
+              "      - Shared\n      - path:": "      - path:",
+              "        PhrabitGuestAPIOrigin: $(PHRABIT_GUEST_API_ORIGIN)\n": "",
+          }
+          for before, after in replacements.items():
+              if content.count(before) != 1:
+                  raise SystemExit("Unexpected target layout")
+              content = content.replace(before, after)
+          content = "".join(line for line in content.splitlines(keepends=True)
+                            if not line.startswith("        NSMicrophoneUsageDescription:"))
+          if any(name in content for name in ("NSMicrophoneUsageDescription", "GuestAPIOrigin", "AudioRecorder", "CaptureM4AEncoder")):
+              raise SystemExit("Unexpected voice configuration")
+          spec.write_text(content, encoding="utf-8")
+          PY
+      - name: Test the original libraries and verify the disconnected app
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$ORIGINAL_APP"
+          swift test --package-path Core
+          swift test --package-path GuestAttest
+          if ! command -v xcodegen >/dev/null 2>&1; then brew install xcodegen; fi
+          xcodegen generate --spec guest-tabs.yml
+          log="$RUNNER_TEMP/PreservationBuild.log"
+          xcodebuild -project PhrabitCapture.xcodeproj -scheme PhrabitCapture -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/PreservationDerived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$log"
+          grep -Fq '** BUILD SUCCEEDED **' "$log"
+          if grep -E 'warning:.*ImplicitStrongCapture|GuestTabsApp\.swift:[0-9]+:[0-9]+: warning:' "$log"; then
+            exit 1
+          fi
+          app="$RUNNER_TEMP/PreservationDerived/Build/Products/Release-iphoneos/PhrabitCapture.app"
+          control="$app/PlugIns/PhrabitCaptureControl.appex"
+          for bundle in "$app" "$control"; do
+            test -f "$bundle/Info.plist"
+            test ! -e "$bundle/embedded.mobileprovision"
+            test ! -d "$bundle/_CodeSignature"
+          done
+          python3 - "$app" "$control" <<'PY'
+          import plistlib
+          import sys
+          from pathlib import Path
+          app, control = map(Path, sys.argv[1:])
+          for target, expected in ((app, "com.phrabit.app"), (control, "com.phrabit.app.control")):
+              values = plistlib.loads((target / "Info.plist").read_bytes())
+              if values.get("CFBundleIdentifier") != expected:
+                  raise SystemExit("Unexpected app or control")
+              if any(values.get(key) for key in ("PhrabitTabsOrigin", "PhrabitTabsAuthOrigin")):
+                  raise SystemExit("Unexpected origin")
+              if any(key.startswith("PhrabitPreservation") or key in
+                     ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "PhrabitGuestAPIOrigin")
+                     for key in values):
+                  raise SystemExit("Unexpected active settings")
+          if any(app.rglob("Preservation.js")):
+              raise SystemExit("Unexpected private resource")
+          print("Original target verified unsigned without connections or preservation credentials.")
+          PY
